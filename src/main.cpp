@@ -480,4 +480,3 @@ private:
     }
 };
 
-GEODE_MOD_DLL
