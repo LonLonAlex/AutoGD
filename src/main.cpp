@@ -1,12 +1,10 @@
 #include <Geode/Geode.hpp>
-#include <Geode/loader/SettingV3.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
 #include "NeuralPolicy.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <limits>
 
 using namespace geode::prelude;
@@ -15,20 +13,23 @@ namespace autogd {
 
 NeuralPolicy g_policy;
 
+constexpr float LearningRate = 0.015f;
+constexpr float JumpThreshold = 0.58f;
+
 bool isSpikeLikeHazard(int id) {
-    // Common spike-like object IDs. This intentionally does not include every
-    // dangerous object in GD; moving saws, orbs, pads and portals need separate logic.
+    // First release supports common ground spike objects only.
+    // Other hazards and game modes require their own perception/controller.
     switch (id) {
-        case 8:   // black gradient spike
-        case 9:   // non-colorable spike hazard
-        case 39:  // half spike
-        case 103: // small spike
-        case 144: // invisible spike
-        case 145: // small invisible spike
+        case 8:
+        case 9:
+        case 39:
+        case 103:
+        case 144:
+        case 145:
         case 363:
         case 364:
         case 365:
-        case 392: // tiny spike
+        case 392:
         case 421:
         case 422:
         case 446:
@@ -54,20 +55,19 @@ bool isSpikeLikeHazard(int id) {
     }
 }
 
-float clamp01(float value) {
-    return std::clamp(value, 0.0f, 1.0f);
-}
-
 } // namespace autogd
 
 class $modify(AutoGDPlayLayer, PlayLayer) {
     struct Fields {
         Ref<CCLabelBMFont> status;
+        bool modelLoaded = false;
         bool releaseNextFrame = false;
         bool hasPendingSample = false;
+        bool pendingActionJump = false;
         int pendingObjectId = -1;
         int cooldown = 0;
         int uiCounter = 0;
+        float pendingObjectX = 0.0f;
         autogd::State pendingState{};
         float lastProbability = 0.0f;
     };
@@ -76,10 +76,21 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         auto* fields = m_fields.self();
 
+        if (!fields->modelLoaded) {
+            const bool restored = autogd::g_policy.load();
+            fields->modelLoaded = true;
+            log::info(
+                "AutoGD: {} saved learning data ({} samples, {} passed, {} deaths)",
+                restored ? "restored" : "starting with a new model",
+                autogd::g_policy.sampleCount(),
+                autogd::g_policy.successCount(),
+                autogd::g_policy.failureCount()
+            );
+        }
+
         this->ensureStatusLabel();
         this->updateStatusText();
 
-        // Release one frame after a generated tap. This keeps the input pulse short.
         if (fields->releaseNextFrame) {
             this->handleButton(false, 1, true);
             fields->releaseNextFrame = false;
@@ -98,9 +109,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         this->confirmPassedTarget();
 
-        // This first controller is intentionally limited to grounded jumps.
-        // It does not yet solve ship, wave, UFO, ball, robot, spider, swing,
-        // dual, orb, pad, portal, moving-object or platformer sections.
+        // v0.2 controls only grounded cube jumps over spike-like objects.
         if (!m_player1->m_isOnGround || fields->cooldown > 0 || fields->hasPendingSample) {
             return;
         }
@@ -145,46 +154,63 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             ? 200.0f
             : std::max(0.0f, secondDistance - nearestDistance);
 
-        autogd::State state = {
+        const autogd::State state = {
             std::clamp(nearestDistance / std::max(triggerDistance, 1.0f), 0.0f, 2.0f),
             std::clamp(nextGap / 200.0f, 0.0f, 2.0f),
-            m_player1->m_isOnGround ? 1.0f : 0.0f,
+            1.0f,
             std::clamp(static_cast<float>(m_player1->m_yVelocity) / 20.0f, -1.0f, 1.0f)
         };
 
         const float probability = autogd::g_policy.predict(state);
         fields->lastProbability = probability;
+        const bool shouldJump = probability >= autogd::JumpThreshold;
+        const bool learningEnabled = Mod::get()->getSettingValue<bool>("learn-from-attempts");
 
-        // A probability threshold turns the network output into a jump action.
-        if (probability < 0.58f) {
-            return;
+        // Track both decisions. If jumping and then dying is bad, teach "don't jump";
+        // if not jumping and then dying is bad, teach "jump". Passing the target
+        // gives the opposite feedback.
+        if (learningEnabled) {
+            fields->pendingState = state;
+            fields->pendingObjectId = nearest->m_uniqueID;
+            fields->pendingObjectX = nearest->getPositionX();
+            fields->pendingActionJump = shouldJump;
+            fields->hasPendingSample = true;
         }
 
-        fields->pendingState = state;
-        fields->pendingObjectId = nearest->m_uniqueID;
-        fields->hasPendingSample = true;
-        fields->cooldown = 7;
-        this->handleButton(true, 1, true);
-        fields->releaseNextFrame = true;
-
-        log::info(
-            "AutoGD: jump decision p={:.3f}, hazard={}, distance={:.1f}",
-            probability,
-            nearest->m_objectID,
-            nearestDistance
-        );
+        if (shouldJump) {
+            fields->cooldown = 7;
+            this->handleButton(true, 1, true);
+            fields->releaseNextFrame = true;
+            log::info(
+                "AutoGD: jump p={:.3f}, obstacle={}, distance={:.1f}",
+                probability,
+                nearest->m_objectID,
+                nearestDistance
+            );
+        } else {
+            // Avoid re-evaluating the same obstacle every frame when
+            // learning is turned off.
+            fields->cooldown = 2;
+        }
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         auto* fields = m_fields.self();
         if (player == m_player1 && fields->hasPendingSample) {
-            const float lr = static_cast<float>(
-                Mod::get()->getSettingValue<double>("learning-rate")
-            );
-            autogd::g_policy.train(fields->pendingState, 0.0f, lr);
+            if (Mod::get()->getSettingValue<bool>("learn-from-attempts")) {
+                const float desiredJump = fields->pendingActionJump ? 0.0f : 1.0f;
+                autogd::g_policy.train(
+                    fields->pendingState,
+                    desiredJump,
+                    false,
+                    autogd::LearningRate
+                );
+                log::info("AutoGD: saved a failure example and replayed past experience");
+            }
+
             fields->hasPendingSample = false;
             fields->pendingObjectId = -1;
-            log::info("AutoGD: failed attempt sample trained (negative reward)");
+            fields->pendingActionJump = false;
         }
         PlayLayer::destroyPlayer(player, object);
     }
@@ -194,6 +220,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         fields->releaseNextFrame = false;
         fields->hasPendingSample = false;
         fields->pendingObjectId = -1;
+        fields->pendingActionJump = false;
         fields->cooldown = 0;
         PlayLayer::resetLevel();
     }
@@ -205,13 +232,13 @@ private:
             return;
         }
 
-        auto* label = CCLabelBMFont::create("AutoGD AI: OFF", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD: OFF", "chatFont.fnt");
         if (!label) {
             return;
         }
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
         label->setAnchorPoint({0.0f, 1.0f});
-        label->setScale(0.55f);
+        label->setScale(0.48f);
         label->setPosition({12.0f, winSize.height - 12.0f});
         label->setZOrder(10000);
         this->addChild(label);
@@ -226,15 +253,17 @@ private:
 
         const bool show = Mod::get()->getSettingValue<bool>("show-status");
         fields->status->setVisible(show);
-        if (!show || (++fields->uiCounter % 8) != 0) {
+        if (!show || (++fields->uiCounter % 12) != 0) {
             return;
         }
 
         const bool enabled = Mod::get()->getSettingValue<bool>("auto-play");
         const auto text = fmt::format(
-            "AutoGD AI: {} | P {:.0f}%",
+            "AutoGD: {} | OK {} | FAIL {} | MEM {}",
             enabled ? "ON" : "OFF",
-            fields->lastProbability * 100.0f
+            autogd::g_policy.successCount(),
+            autogd::g_policy.failureCount(),
+            autogd::g_policy.sampleCount()
         );
         fields->status->setString(text.c_str());
     }
@@ -246,23 +275,39 @@ private:
         }
 
         const float playerX = m_player1->getPositionX();
+        float targetX = fields->pendingObjectX;
+        bool targetStillExists = false;
+
         for (unsigned int i = 0; i < m_objects->count(); ++i) {
             auto* object = static_cast<GameObject*>(m_objects->objectAtIndex(i));
             if (!object || object->m_uniqueID != fields->pendingObjectId) {
                 continue;
             }
+            targetStillExists = true;
+            targetX = object->getPositionX();
+            break;
+        }
 
-            const float dx = object->getPositionX() - playerX;
-            if (dx < -24.0f) {
-                const float lr = static_cast<float>(
-                    Mod::get()->getSettingValue<double>("learning-rate")
-                );
-                autogd::g_policy.train(fields->pendingState, 1.0f, lr);
-                fields->hasPendingSample = false;
-                fields->pendingObjectId = -1;
-                log::info("AutoGD: obstacle passed; positive sample trained");
-            }
+        const float dx = targetX - playerX;
+        const bool passed = dx < -24.0f ||
+            (!targetStillExists && playerX > fields->pendingObjectX + 24.0f);
+
+        if (!passed) {
             return;
         }
+
+        if (Mod::get()->getSettingValue<bool>("learn-from-attempts")) {
+            const float desiredJump = fields->pendingActionJump ? 1.0f : 0.0f;
+            autogd::g_policy.train(
+                fields->pendingState,
+                desiredJump,
+                true,
+                autogd::LearningRate
+            );
+        }
+
+        fields->hasPendingSample = false;
+        fields->pendingObjectId = -1;
+        fields->pendingActionJump = false;
     }
 };

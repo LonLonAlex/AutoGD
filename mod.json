@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "developer": "AutoGD Project",
-  "description": "Experimental adaptive neural autopilot for Geometry Dash 2.2091.",
+  "description": "Adaptive Geometry Dash autopilot with persistent learning memory for supported cube obstacles.",
   "tags": [
     "gameplay",
     "utility",
@@ -16,39 +16,32 @@
   "settings": {
     "auto-play": {
       "type": "bool",
-      "name": "Enable Auto Play",
-      "description": "Turns on the experimental AutoGD controller. Initial build focuses on grounded spike-like obstacles.",
+      "name": "Автопилот",
+      "description": "Включает автоматические прыжки. Сейчас поддерживаются только простые наземные препятствия в режиме куба.",
       "default": false
+    },
+    "learn-from-attempts": {
+      "type": "bool",
+      "name": "Обучаться на попытках",
+      "description": "Запоминать, какие решения привели к смерти или безопасному прохождению. Опыт и веса сохраняются между запусками игры.",
+      "default": true
     },
     "show-status": {
       "type": "bool",
-      "name": "Show status overlay",
-      "description": "Displays the AutoGD state in the top-left corner during a level.",
+      "name": "Показывать статус AutoGD",
+      "description": "Показывает число удачных прохождений, смертей и сохранённых примеров обучения.",
       "default": true
     },
     "trigger-distance": {
       "type": "float",
-      "name": "Detection distance",
-      "description": "How far ahead AutoGD starts evaluating a detected obstacle. Tune this during testing.",
+      "name": "Дистанция реакции",
+      "description": "Насколько заранее AutoGD анализирует ближайший шип. Большее значение — начинает анализ раньше. Начни со значения 105.",
       "default": 105,
       "min": 55,
       "max": 180,
       "control": {
         "slider": true,
-        "slider-step": 1,
-        "input": true
-      }
-    },
-    "learning-rate": {
-      "type": "float",
-      "name": "Learning rate",
-      "description": "Learning strength after a successful pass or a death following an AutoGD action.",
-      "default": 0.015,
-      "min": 0.001,
-      "max": 0.05,
-      "control": {
-        "slider": true,
-        "slider-step": 0.001,
+        "slider-step": 5,
         "input": true
       }
     }
