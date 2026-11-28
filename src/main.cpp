@@ -453,10 +453,12 @@ protected:
         if (!m_statsLabel) return;
 
         m_statsLabel->setString(fmt::format(
-            "Cleared: {}   Failed: {}\nPPO updates: {}   Decisions: {}",
+            "Python PPO: {} | Updates: {}\nPassed: {} | Deaths: {} | Decisions: {}",
+            autogd::g_policy.runtimeFailed() ? "FAILED" :
+                (autogd::g_policy.runtimeReady() ? "READY" : "STARTING"),
+            autogd::g_policy.updateCount(),
             autogd::g_policy.successCount(),
             autogd::g_policy.failureCount(),
-            autogd::g_policy.updateCount(),
             autogd::g_policy.sampleCount()
         ).c_str());
     }
