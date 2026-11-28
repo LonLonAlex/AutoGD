@@ -434,9 +434,9 @@ public:
             }
         }
 
-        if (!save()) {
-            log::warn("AutoGD: failed to save obstacle timing calibration");
-        }
+        // The caller can continue operating if storage is unavailable;
+        // the next level update or quit will retry the persistent save.
+        (void)save();
     }
 
     bool save() const {
