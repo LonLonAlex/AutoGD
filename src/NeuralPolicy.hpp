@@ -63,7 +63,7 @@ public:
             geode::Mod::get()->getPersistentDir() / "autogd-brain-v5.bin"
         );
         if (!result) {
-            return false;
+            return loadLegacyV4();
         }
 
         const auto& bytes = result.unwrap();
@@ -318,6 +318,132 @@ private:
     std::uint64_t m_rng = 0xD1B54A32D192ED03ull;
     std::size_t m_unsavedExamples = 0;
     bool m_dirty = false;
+
+    // Preserve the previous persistent brain when upgrading from v0.3.x.
+    // The feature layout changed, so old object observations are remapped
+    // around the newly inserted action-history feature block.
+    bool loadLegacyV4() {
+        auto result = geode::utils::file::readBinary(
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v4.bin"
+        );
+        if (!result) return false;
+
+        constexpr std::size_t LegacyGlobalCount = 16;
+        constexpr std::size_t LegacyObjectCount = 16;
+        constexpr std::size_t LegacyFeaturesPerObject = 12;
+        constexpr std::size_t LegacyInputCount =
+            LegacyGlobalCount + LegacyObjectCount * LegacyFeaturesPerObject;
+        constexpr std::size_t LegacyHiddenCount = 32;
+
+        const auto& bytes = result.unwrap();
+        std::size_t cursor = 0;
+        std::uint32_t magic = 0;
+        std::uint32_t version = 0;
+        std::uint32_t inputCount = 0;
+        std::uint32_t hiddenCount = 0;
+        std::uint64_t successes = 0;
+        std::uint64_t failures = 0;
+        std::uint64_t experienceCount = 0;
+
+        if (!readPod(bytes, cursor, magic) ||
+            !readPod(bytes, cursor, version) ||
+            !readPod(bytes, cursor, inputCount) ||
+            !readPod(bytes, cursor, hiddenCount) ||
+            !readPod(bytes, cursor, successes) ||
+            !readPod(bytes, cursor, failures) ||
+            !readPod(bytes, cursor, experienceCount)) {
+            return false;
+        }
+
+        if (magic != 0x34444741u || version != 4 ||
+            inputCount != LegacyInputCount || hiddenCount != LegacyHiddenCount) {
+            return false;
+        }
+
+        constexpr std::size_t LegacyWeightCount =
+            LegacyHiddenCount * LegacyInputCount +
+            LegacyHiddenCount + LegacyHiddenCount + 1;
+        const std::size_t bytesPerExperience =
+            sizeof(float) * (LegacyInputCount + 1);
+        if (cursor > bytes.size() ||
+            experienceCount > (bytes.size() - cursor) / bytesPerExperience) {
+            return false;
+        }
+        const std::size_t expectedBytes =
+            cursor + LegacyWeightCount * sizeof(float) +
+            static_cast<std::size_t>(experienceCount) * bytesPerExperience;
+        if (expectedBytes != bytes.size()) return false;
+
+        std::array<std::array<float, LegacyInputCount>, LegacyHiddenCount> oldW1{};
+        std::array<float, LegacyHiddenCount> oldB1{};
+        std::array<float, LegacyHiddenCount> oldW2{};
+        float oldB2 = 0.0f;
+
+        for (auto& row : oldW1) {
+            for (auto& value : row) {
+                if (!readFiniteFloat(bytes, cursor, value)) return false;
+            }
+        }
+        for (auto& value : oldB1) {
+            if (!readFiniteFloat(bytes, cursor, value)) return false;
+        }
+        for (auto& value : oldW2) {
+            if (!readFiniteFloat(bytes, cursor, value)) return false;
+        }
+        if (!readFiniteFloat(bytes, cursor, oldB2)) return false;
+
+        auto migrated = std::vector<Experience>();
+        migrated.reserve(static_cast<std::size_t>(experienceCount));
+        for (std::uint64_t n = 0; n < experienceCount; ++n) {
+            std::array<float, LegacyInputCount> oldState{};
+            for (auto& value : oldState) {
+                if (!readFiniteFloat(bytes, cursor, value)) return false;
+            }
+
+            Experience item;
+            for (std::size_t i = 0; i < LegacyGlobalCount; ++i) {
+                item.state[i] = oldState[i];
+            }
+            for (std::size_t object = 0; object < LegacyObjectCount; ++object) {
+                for (std::size_t feature = 0; feature < LegacyFeaturesPerObject; ++feature) {
+                    const auto oldIndex =
+                        LegacyGlobalCount + object * LegacyFeaturesPerObject + feature;
+                    const auto newIndex =
+                        GlobalFeatureCount + ActionHistoryFeatureCount +
+                        object * FeaturesPerObject + feature;
+                    item.state[newIndex] = oldState[oldIndex];
+                }
+            }
+
+            if (!readFiniteFloat(bytes, cursor, item.target)) return false;
+            item.target = std::clamp(item.target, 0.0f, 1.0f);
+            migrated.push_back(item);
+        }
+
+        // Copy the legacy neurons while leaving new observation/history
+        // connections initialized by the new model constructor.
+        for (std::size_t h = 0; h < LegacyHiddenCount; ++h) {
+            m_b1[h] = oldB1[h];
+            m_w2[h] = oldW2[h];
+            for (std::size_t oldIndex = 0; oldIndex < LegacyInputCount; ++oldIndex) {
+                const auto newIndex = oldIndex < LegacyGlobalCount
+                    ? oldIndex
+                    : GlobalFeatureCount + ActionHistoryFeatureCount +
+                        (oldIndex - LegacyGlobalCount);
+                m_w1[h][newIndex] = oldW1[h][oldIndex];
+            }
+        }
+        m_b2 = oldB2;
+        m_experiences = std::move(migrated);
+        m_successes = successes;
+        m_failures = failures;
+        m_dirty = true;
+        m_unsavedExamples = 1;
+
+        // Write the migrated model to the new, matching v5 load/save path.
+        (void)save();
+        return true;
+    }
 
     template <class T>
     static void appendPod(geode::ByteVector& bytes, const T& value) {
