@@ -422,6 +422,11 @@ private:
 
         // Copy the legacy neurons while leaving new observation/history
         // connections initialized by the new model constructor.
+        for (std::size_t h = 0; h < HiddenCount; ++h) {
+            m_w1[h].fill(0.0f);
+            m_b1[h] = 0.0f;
+            m_w2[h] = 0.0f;
+        }
         for (std::size_t h = 0; h < LegacyHiddenCount; ++h) {
             m_b1[h] = oldB1[h];
             m_w2[h] = oldW2[h];
