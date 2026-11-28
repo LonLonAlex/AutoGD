@@ -359,7 +359,7 @@ private:
             static_cast<int>(utf8.size()), nullptr, 0
         );
         if (length <= 0) return {};
-        std::wstring wide(static_cast<std::size_t>(length), L'\\0');
+        std::wstring wide(static_cast<std::size_t>(length), L'\0');
         if (MultiByteToWideChar(
             CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
             static_cast<int>(utf8.size()), wide.data(), length
