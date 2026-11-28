@@ -21,10 +21,9 @@ NeuralPolicy g_policy;
 TimingOptimizer g_timing;
 bool g_policyLoaded = false;
 
-constexpr float DetectionDistance = 360.0f;
-constexpr float ObservationDistance = 720.0f;
+constexpr float DetectionDistance = 420.0f;
+constexpr float ObservationDistance = 1800.0f;
 constexpr float FallbackJumpDistance = 68.0f;
-constexpr float NeuralJumpThreshold = 0.54f;
 constexpr int ObservationIntervalFrames = 4;
 constexpr std::size_t SaveAfterExamples = 24;
 
@@ -112,7 +111,12 @@ struct ObservedObject {
     float distance = 0.0f;
 };
 
-State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDistance) {
+State observeLevel(
+    PlayerObject* player,
+    CCArray* objects,
+    float nearestHazardDistance,
+    const std::array<float, ActionHistoryFeatureCount>& history
+) {
     State state{};
 
     // Player context: position, movement, contact/gravity state and gamemode.
@@ -139,11 +143,19 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
     state[14] = player->m_isSpider ? 1.0f : 0.0f;
     state[15] = player->m_isSwing ? 1.0f : 0.0f;
 
+    // Recent actions are an explicit temporal context, not a replacement for
+    // the unlimited saved experience archive.
+    std::copy(
+        history.begin(),
+        history.end(),
+        state.begin() + GlobalFeatureCount
+    );
+
     if (!objects) return state;
 
     const auto playerRect = player->getObjectRect();
     std::vector<ObservedObject> visible;
-    visible.reserve(32);
+    visible.reserve(64);
 
     for (unsigned int i = 0; i < objects->count(); ++i) {
         auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
@@ -172,7 +184,8 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
 
     for (std::size_t i = 0; i < count; ++i) {
         const auto& item = visible[i];
-        const auto base = GlobalFeatureCount + i * FeaturesPerObject;
+        const auto base =
+            GlobalFeatureCount + ActionHistoryFeatureCount + i * FeaturesPerObject;
         const float rotation = item.object->getRotation() * DegreesToRadians;
         const float objectCenterY = item.rect.origin.y + item.rect.size.height * 0.5f;
         const auto type = item.object->m_objectType;
@@ -233,13 +246,58 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
     return state;
 }
 
+std::uint64_t levelFingerprint(CCArray* objects) {
+    // m_objects is the game's already-decoded object map from the selected
+    // level data. Fingerprint all gameplay objects once, so saved experience
+    // cannot leak between unrelated levels with similar individual spikes.
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&hash](std::uint64_t value) {
+        for (int i = 0; i < 8; ++i) {
+            hash ^= static_cast<std::uint8_t>(value & 0xffu);
+            hash *= 1099511628211ull;
+            value >>= 8;
+        }
+    };
+
+    if (!objects) return 0;
+    std::vector<ObservedObject> map;
+    map.reserve(objects->count());
+
+    for (unsigned int i = 0; i < objects->count(); ++i) {
+        auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
+        if (!object || !isVisibleGameplayObject(object->m_objectType)) continue;
+        const auto rect = object->getObjectRect();
+        map.push_back({object, rect, rect.getMinX()});
+    }
+
+    std::stable_sort(map.begin(), map.end(),
+        [](const ObservedObject& a, const ObservedObject& b) {
+            return a.distance < b.distance;
+        });
+
+    mix(static_cast<std::uint64_t>(map.size()));
+    for (const auto& item : map) {
+        mix(static_cast<std::uint64_t>(std::max(item.object->m_objectID, 0)));
+        mix(static_cast<std::uint64_t>(item.object->m_objectType));
+        mix(static_cast<std::uint64_t>(std::llround(item.rect.origin.x / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(item.rect.origin.y / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(std::abs(item.rect.size.width) / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(std::abs(item.rect.size.height) / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(item.object->getRotation())));
+    }
+    return hash;
+}
+
 std::uint64_t patternSignature(
     GameObject* target,
     PlayerObject* player,
-    CCArray* objects
+    CCArray* objects,
+    std::uint64_t mapSignature
 ) {
-    // Hash only obstacle shape and the spacing to following hazards. Do not
-    // include player-to-obstacle distance, which changes while approaching.
+    // A decision is keyed by the complete level map, exact section position,
+    // player mode/physics context, and the next sequence of interactable
+    // objects. Repeated spikes elsewhere in the level no longer collide into
+    // one generic memory entry.
     std::uint64_t hash = 1469598103934665603ull;
     const auto mix = [&hash](std::uint64_t value) {
         for (int i = 0; i < 8; ++i) {
@@ -250,31 +308,51 @@ std::uint64_t patternSignature(
     };
 
     if (!target || !player) return 0;
+    mix(mapSignature);
 
     const auto targetRect = target->getObjectRect();
     mix(static_cast<std::uint64_t>(std::max(target->m_objectID, 0)));
-    mix(static_cast<std::uint64_t>(std::lround(std::abs(targetRect.size.width) / 8.0f)));
-    mix(static_cast<std::uint64_t>(std::lround(std::abs(targetRect.size.height) / 8.0f)));
-    mix(static_cast<std::uint64_t>(std::lround(target->getRotation() / 5.0f)));
+    mix(static_cast<std::uint64_t>(target->m_objectType));
+    mix(static_cast<std::uint64_t>(std::llround(targetRect.origin.x / 4.0f)));
+    mix(static_cast<std::uint64_t>(std::llround(targetRect.origin.y / 4.0f)));
+    mix(static_cast<std::uint64_t>(std::llround(std::abs(targetRect.size.width) / 4.0f)));
+    mix(static_cast<std::uint64_t>(std::llround(std::abs(targetRect.size.height) / 4.0f)));
+    mix(static_cast<std::uint64_t>(std::llround(target->getRotation() / 2.0f)));
     mix(player->m_isUpsideDown ? 1u : 0u);
-    mix(static_cast<std::uint64_t>(std::lround(player->m_playerSpeed * 10.0f)));
+    mix(player->m_isMini ? 1u : 0u);
+    mix(static_cast<std::uint64_t>(std::llround(player->m_playerSpeed * 100.0f)));
+    mix(player->m_isRobot ? 1u : 0u);
 
-    std::vector<float> gaps;
+    std::vector<ObservedObject> future;
     if (objects) {
         for (unsigned int i = 0; i < objects->count(); ++i) {
             auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
             if (!object || object->m_uniqueID == target->m_uniqueID ||
-                !isHazard(object->m_objectType)) continue;
+                !isVisibleGameplayObject(object->m_objectType)) continue;
             const auto rect = object->getObjectRect();
-            const float gap = rect.getMinX() - targetRect.getMaxX();
-            if (gap > 0.0f && gap < 500.0f) gaps.push_back(gap);
+            const float dx = rect.getMinX() - targetRect.getMaxX();
+            if (dx > 0.0f && dx <= 1600.0f) {
+                future.push_back({object, rect, dx});
+            }
         }
     }
 
-    std::sort(gaps.begin(), gaps.end());
-    mix(static_cast<std::uint64_t>(gaps.size()));
-    for (std::size_t i = 0; i < std::min<std::size_t>(gaps.size(), 3); ++i) {
-        mix(static_cast<std::uint64_t>(std::lround(gaps[i] / 12.0f)));
+    std::stable_sort(future.begin(), future.end(),
+        [](const ObservedObject& a, const ObservedObject& b) {
+            return a.distance < b.distance;
+        });
+
+    const auto count = std::min<std::size_t>(future.size(), 16);
+    mix(static_cast<std::uint64_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& item = future[i];
+        mix(static_cast<std::uint64_t>(std::max(item.object->m_objectID, 0)));
+        mix(static_cast<std::uint64_t>(item.object->m_objectType));
+        mix(static_cast<std::uint64_t>(std::llround(item.distance / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(item.rect.origin.y / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(std::abs(item.rect.size.width) / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(std::abs(item.rect.size.height) / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(item.object->getRotation() / 2.0f)));
     }
     return hash;
 }
