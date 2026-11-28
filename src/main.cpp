@@ -201,19 +201,42 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
     void customSetup() {
         OptionsLayer::customSetup();
 
-        auto* optionsMenu = m_mainLayer->getChildByID("options-menu");
-        if (!optionsMenu || optionsMenu->getChildByID("autogd-levels-button")) {
+        // Do not rely on NodeIDs' optional "options-menu" IDs: most players
+        // do not have the NodeIDs developer mod installed.
+        CCMenu* optionsMenu = nullptr;
+        unsigned int largestMenu = 0;
+        for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
+            auto* candidate = typeinfo_cast<CCMenu*>(child);
+            if (!candidate) {
+                continue;
+            }
+
+            const auto count = candidate->getChildrenCount();
+            if (count > largestMenu) {
+                largestMenu = count;
+                optionsMenu = candidate;
+            }
+        }
+
+        // The OptionsLayer has three direct menus: exit, main options, and
+        // vault/music. The main options menu is the one with the most buttons.
+        if (!optionsMenu || largestMenu < 4) {
+            log::warn("AutoGDLevels: could not locate the Geometry Dash options button row");
+            return;
+        }
+
+        if (optionsMenu->getChildByID("autogd-levels-button")) {
             return;
         }
 
         auto* sprite = ButtonSprite::create(
             "AutoGDLevels",
-            135,
+            105,
             true,
             "goldFont.fnt",
             "GJ_button_01.png",
-            32,
-            0.65f
+            28,
+            0.55f
         );
         if (!sprite) {
             return;
@@ -226,12 +249,16 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
         );
         button->setID("autogd-levels-button");
 
-        if (auto* optionsButton = optionsMenu->getChildByID("options-button")) {
-            optionsMenu->insertAfter(button, optionsButton);
+        // Insert beside the standard options entry when possible; otherwise
+        // append to the actual options menu. No extra Geode settings are used.
+        auto* anchor = optionsMenu->getChildByType<CCMenuItemSpriteExtra>(2);
+        if (anchor) {
+            optionsMenu->insertAfter(button, anchor);
         } else {
             optionsMenu->addChild(button);
         }
         optionsMenu->updateLayout();
+        log::info("AutoGDLevels: button added to the Geometry Dash Options menu");
     }
 
     void onAutoGDLevels(CCObject*) {
