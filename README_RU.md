@@ -1,39 +1,34 @@
-# AutoGD 0.3.0
+# AutoGD 0.3.1
 
-Собственный Geode-мод для Geometry Dash Steam 2.2091 / Geode 6.0.0 / Windows x64.
+Geode mod for Geometry Dash Steam 2.2091 / Geode 6.0.0 / Windows x64.
 
 ## AutoGDLevels
 
-В главном меню Geometry Dash открой **Настройки** и нажми **AutoGDLevels**.
+Open the Geometry Dash main menu, select **Settings**, then press **AutoGDLevels**. The button now lives in its own centered row below the vanilla options buttons.
 
-В панели:
-- **Автопилот** — автоматически управляет прыжками в поддерживаемом режиме куба.
-- **Обучение на попытках** — включено по умолчанию.
-- **Статистика в игре** — показывает вероятность решения и количество накопленного опыта.
+The panel has three controls:
+- **Autopilot** — automatically taps jump in supported classic cube sections.
+- **Learn from attempts** — saves neural and timing feedback.
+- **Show in-game stats** — displays the current neural score and saved experience count.
 
-## Как нейросеть видит уровень
+All visible UI text is English-only to stay compatible with the standard Geometry Dash BMFont glyphs.
 
-AutoGD читает структуру уровня из игровых объектов Geometry Dash, а не угадывает препятствия по случайным пикселям. Он анализирует координаты, размеры коллайдеров, типы объектов, поворот и расположение нескольких следующих объектов относительно игрока.
+## Level perception
 
-Нейросеть получает:
-- состояние игрока: положение, вертикальную скорость, скорость движения, контакт с землёй, гравитацию и режим;
-- геометрию до 16 ближайших игровых объектов в радиусе 720 игровых единиц: дистанцию, смещение по высоте, ширину, высоту, поворот и тип;
-- несколько кадров наблюдений по мере приближения к препятствию.
+AutoGD reads Geometry Dash gameplay objects directly. It scans up to 16 upcoming objects in a 720-unit lookahead and records player state, object positions, collider dimensions, rotation, IDs and broad gameplay categories.
 
-После прохождения препятствия безопасные моменты ожидания становятся отрицательными примерами для прыжка, а удачное время прыжка — положительным. Если игрок погибает до прохождения препятствия, последние наблюдения перед смертью получают обратную связь. При неудачном прыжке около препятствия модель также получает сигнал попробовать действие немного раньше. Эти примеры меняют веса нейросети и влияют на последующие решения.
+## Learning and repeated failures
 
-## Сохранение обучения
+There are two connected learning systems:
+- A neural policy (208 input features, 32 hidden units) is updated from successful and failed obstacle observations.
+- A per-pattern timing optimizer fingerprints each obstacle and the spacing to the next hazards. When the same pattern kills the player, the next attempt deliberately tries a different jump distance. It searches earlier and later timings instead of repeating the same fixed 68-unit trigger. Successful timings are remembered for that pattern.
 
-Веса и **все** примеры опыта сохраняются в отдельный бинарный файл `autogd-brain-v4.bin` в постоянной папке данных AutoGD, получаемой через Geode `Mod::get()->getPersistentDir()`. Архив не является кольцевым буфером: старые примеры не удаляются, количество накопленного опыта не ограничено фиксированным значением. Размер файла естественно растёт по мере обучения.
+The timing archive is saved immediately to `autogd-timing-v1.bin`. The neural weights and all labelled observations are saved to `autogd-brain-v4.bin`. Both files live in Geode's persistent AutoGD data directory. Experience is not stored in a fixed 64-entry ring buffer.
 
-Формат мозга v4 новый: старые веса 0.2.x и v3 имели другую структуру входов и несовместимы с новым обзором уровня, поэтому начальное обучение новой модели начинается отдельно.
+## Known limitations
 
-## Ограничения
+Automatic actions are still cube jump taps only. The scanner can see other object types and portals, but ship, wave, UFO, ball, robot, spider, swing, dual and portal transitions do not yet have complete action controllers or physics prediction. This is not yet a guaranteed Bloodbath solver.
 
-Эта версия расширяет обзор объектов уровня и обучение, но автопилот пока нажимает прыжок только в классическом режиме куба. Наличие объектов в обзоре не означает, что уже реализовано управление кораблём, волной, UFO, шаром, роботом, пауком, swing, dual и порталами. Для них нужны самостоятельные контроллеры и прогнозирование физики.
+## Build
 
-Это ещё не гарантированный проходчик Bloodbath: модель должна накопить опыт, а сложные секции требуют расширения физического прогноза и системы действий.
-
-## Сборка
-
-GitHub Actions автоматически собирает мод для Windows x64 после push в `main`. После успешной сборки скачай артефакт **AutoGD-Windows-x64** и установи файл `.geode`.
+GitHub Actions builds the Windows x64 `.geode` package after each push to `main`. Download the **AutoGD-Windows-x64** artifact from the Actions page after a successful run.
