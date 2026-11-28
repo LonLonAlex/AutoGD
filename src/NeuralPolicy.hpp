@@ -14,11 +14,23 @@
 
 namespace autogd {
 
-inline constexpr std::size_t ObservationObjectCount = 16;
+inline constexpr std::size_t ObservationObjectCount = 24;
 inline constexpr std::size_t FeaturesPerObject = 12;
 inline constexpr std::size_t GlobalFeatureCount = 16;
+inline constexpr std::size_t ActionHistoryCount = 8;
+inline constexpr std::size_t FeaturesPerAction = 4;
+inline constexpr std::size_t ActionHistoryFeatureCount = ActionHistoryCount * FeaturesPerAction;
 
-using State = std::array<float, GlobalFeatureCount + ObservationObjectCount * FeaturesPerObject>;
+using State = std::array<float,
+    GlobalFeatureCount + ActionHistoryFeatureCount +
+    ObservationObjectCount * FeaturesPerObject>;
+
+struct ActionMemory {
+    float distance = 0.0f;
+    float holdFrames = 0.0f;
+    float pressed = 0.0f;
+    float outcome = 0.0f;
+};
 
 struct Experience {
     State state{};
@@ -27,8 +39,10 @@ struct Experience {
 
 class NeuralPolicy {
 public:
-    static constexpr std::size_t InputCount = GlobalFeatureCount + ObservationObjectCount * FeaturesPerObject;
-    static constexpr std::size_t HiddenCount = 32;
+    static constexpr std::size_t InputCount =
+        GlobalFeatureCount + ActionHistoryFeatureCount +
+        ObservationObjectCount * FeaturesPerObject;
+    static constexpr std::size_t HiddenCount = 48;
 
     NeuralPolicy() {
         // Small deterministic weights keep the initial policy cautious.
@@ -46,7 +60,7 @@ public:
 
     bool load() {
         auto result = geode::utils::file::readBinary(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v4.bin"
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v5.bin"
         );
         if (!result) {
             return false;
@@ -61,6 +75,8 @@ public:
         std::uint64_t successes = 0;
         std::uint64_t failures = 0;
         std::uint64_t experienceCount = 0;
+        std::uint32_t historyCount = 0;
+        std::uint32_t historyHead = 0;
 
         if (!readPod(bytes, cursor, magic) ||
             !readPod(bytes, cursor, version) ||
@@ -68,23 +84,29 @@ public:
             !readPod(bytes, cursor, hiddenCount) ||
             !readPod(bytes, cursor, successes) ||
             !readPod(bytes, cursor, failures) ||
-            !readPod(bytes, cursor, experienceCount)) {
+            !readPod(bytes, cursor, experienceCount) ||
+            !readPod(bytes, cursor, historyCount) ||
+            !readPod(bytes, cursor, historyHead)) {
             return false;
         }
 
         if (magic != FileMagic || version != FileVersion ||
-            inputCount != InputCount || hiddenCount != HiddenCount) {
+            inputCount != InputCount || hiddenCount != HiddenCount ||
+            historyCount > ActionHistoryCount || historyHead >= ActionHistoryCount) {
             return false;
         }
 
         constexpr std::size_t WeightCount =
             HiddenCount * InputCount + HiddenCount + HiddenCount + 1;
+        constexpr std::size_t HistoryBytes =
+            ActionHistoryCount * FeaturesPerAction * sizeof(float);
         const std::size_t bytesPerExperience = sizeof(float) * (InputCount + 1);
-        if (experienceCount > (bytes.size() - cursor) / bytesPerExperience) {
+        if (cursor > bytes.size() ||
+            experienceCount > (bytes.size() - cursor) / bytesPerExperience) {
             return false;
         }
         const std::size_t expectedBytes =
-            cursor + WeightCount * sizeof(float) +
+            cursor + WeightCount * sizeof(float) + HistoryBytes +
             static_cast<std::size_t>(experienceCount) * bytesPerExperience;
         if (expectedBytes != bytes.size()) {
             return false;
@@ -108,6 +130,16 @@ public:
         }
         if (!readFiniteFloat(bytes, cursor, b2)) return false;
 
+        auto actionHistory = m_actionHistory;
+        for (auto& action : actionHistory) {
+            if (!readFiniteFloat(bytes, cursor, action.distance) ||
+                !readFiniteFloat(bytes, cursor, action.holdFrames) ||
+                !readFiniteFloat(bytes, cursor, action.pressed) ||
+                !readFiniteFloat(bytes, cursor, action.outcome)) {
+                return false;
+            }
+        }
+
         std::vector<Experience> experiences;
         experiences.reserve(static_cast<std::size_t>(experienceCount));
         for (std::uint64_t n = 0; n < experienceCount; ++n) {
@@ -125,6 +157,9 @@ public:
         m_w2 = w2;
         m_b2 = b2;
         m_experiences = std::move(experiences);
+        m_actionHistory = actionHistory;
+        m_historyCount = historyCount;
+        m_historyHead = historyHead;
         m_successes = successes;
         m_failures = failures;
         m_dirty = false;
@@ -162,6 +197,33 @@ public:
         ++m_unsavedExamples;
     }
 
+    std::array<float, ActionHistoryFeatureCount> historyFeatures() const {
+        std::array<float, ActionHistoryFeatureCount> features{};
+        const std::size_t first = m_historyCount == ActionHistoryCount
+            ? m_historyHead
+            : 0;
+        for (std::size_t slot = 0; slot < m_historyCount; ++slot) {
+            const auto& action = m_actionHistory[(first + slot) % ActionHistoryCount];
+            const auto base = slot * FeaturesPerAction;
+            features[base + 0] = action.distance;
+            features[base + 1] = action.holdFrames;
+            features[base + 2] = action.pressed;
+            features[base + 3] = action.outcome;
+        }
+        return features;
+    }
+
+    void rememberAction(float distance, int holdFrames, bool pressed, bool survived) {
+        auto& action = m_actionHistory[m_historyHead];
+        action.distance = std::clamp(distance / 1800.0f, 0.0f, 1.5f);
+        action.holdFrames = std::clamp(static_cast<float>(holdFrames) / 30.0f, 0.0f, 1.0f);
+        action.pressed = pressed ? 1.0f : 0.0f;
+        action.outcome = survived ? 1.0f : -1.0f;
+        m_historyHead = (m_historyHead + 1) % ActionHistoryCount;
+        m_historyCount = std::min<std::size_t>(m_historyCount + 1, ActionHistoryCount);
+        m_dirty = true;
+    }
+
     void recordOutcome(bool survived) {
         if (survived) ++m_successes;
         else ++m_failures;
@@ -174,15 +236,18 @@ public:
         geode::ByteVector bytes;
         constexpr std::size_t FixedFloats =
             HiddenCount * InputCount + HiddenCount + HiddenCount + 1;
+        constexpr std::size_t HistoryBytes =
+            ActionHistoryCount * FeaturesPerAction * sizeof(float);
+        constexpr std::size_t HeaderBytes = 48;
         const std::size_t bytesPerExperience = sizeof(float) * (InputCount + 1);
         if (m_experiences.size() >
-            (std::numeric_limits<std::size_t>::max() - 64 - FixedFloats * sizeof(float)) /
-                bytesPerExperience) {
+            (std::numeric_limits<std::size_t>::max() - HeaderBytes -
+             FixedFloats * sizeof(float) - HistoryBytes) / bytesPerExperience) {
             return false;
         }
 
         bytes.reserve(
-            64 + FixedFloats * sizeof(float) +
+            HeaderBytes + FixedFloats * sizeof(float) + HistoryBytes +
             m_experiences.size() * bytesPerExperience
         );
 
@@ -193,6 +258,8 @@ public:
         appendPod(bytes, m_successes);
         appendPod(bytes, m_failures);
         appendPod(bytes, static_cast<std::uint64_t>(m_experiences.size()));
+        appendPod(bytes, static_cast<std::uint32_t>(m_historyCount));
+        appendPod(bytes, static_cast<std::uint32_t>(m_historyHead));
 
         for (const auto& row : m_w1) {
             for (float value : row) appendPod(bytes, value);
@@ -200,6 +267,13 @@ public:
         for (float value : m_b1) appendPod(bytes, value);
         for (float value : m_w2) appendPod(bytes, value);
         appendPod(bytes, m_b2);
+
+        for (const auto& action : m_actionHistory) {
+            appendPod(bytes, action.distance);
+            appendPod(bytes, action.holdFrames);
+            appendPod(bytes, action.pressed);
+            appendPod(bytes, action.outcome);
+        }
 
         for (const auto& item : m_experiences) {
             for (float value : item.state) appendPod(bytes, value);
@@ -226,8 +300,8 @@ public:
     bool ready() const { return m_experiences.size() >= 16; }
 
 private:
-    static constexpr std::uint32_t FileMagic = 0x34444741; // AGD4
-    static constexpr std::uint32_t FileVersion = 4;
+    static constexpr std::uint32_t FileMagic = 0x35444741; // AGD5
+    static constexpr std::uint32_t FileVersion = 5;
 
     std::array<std::array<float, InputCount>, HiddenCount> m_w1{};
     std::array<float, HiddenCount> m_b1{};
@@ -235,6 +309,9 @@ private:
     float m_b2 = 0.0f;
 
     std::vector<Experience> m_experiences;
+    std::array<ActionMemory, ActionHistoryCount> m_actionHistory{};
+    std::size_t m_historyCount = 0;
+    std::size_t m_historyHead = 0;
     std::uint64_t m_successes = 0;
     std::uint64_t m_failures = 0;
     std::uint64_t m_rng = 0xD1B54A32D192ED03ull;
