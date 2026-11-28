@@ -23,8 +23,9 @@ adjacent files, keeping the upstream relative import intact:
 The native AutoGD mod does not implement a replacement PPO algorithm. It sends
 its existing 336-feature observations to a small Python worker; that worker
 imports and calls the original `ActorCritic.act`, `RolloutBuffer.add/compute`
-and `PPO.update`. Passed hazards are non-terminal rewards; a death marks the
-current attempt terminal. AutoGD's calibrated timing remains a safety fallback,
+and `PPO.update`. A passed hazard gives one reward to the last recorded decision; wait samples
+receive no automatic positive reward. A death penalizes the last recorded
+decision and marks the current attempt terminal. AutoGD's calibrated timing remains a safety fallback,
 and fallback presses are recorded as the action actually executed.
 
 ### One-time Python requirement

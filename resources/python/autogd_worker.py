@@ -62,7 +62,7 @@ CLIP_RANGE = 0.2
 ENTROPY_COEF = 0.001
 VALUE_COEF = 0.5
 MAX_GRAD_NORM = 0.5
-ALIVE_REWARD = 0.5
+PASS_REWARD = 1.0
 DEATH_PENALTY = 15.0
 
 # C++ uses the same packed little-endian response layout.
@@ -223,11 +223,16 @@ class Trainer:
         samples, self.active = self.active, []
         for i, sample in enumerate(samples):
             last = i + 1 == len(samples)
-            reward = ALIVE_REWARD
-            done = False
-            if last and not survived:
+
+            # Reward the terminal decision for clearing this obstacle. Earlier
+            # wait actions receive no automatic positive reward: otherwise
+            # adding more "wait" samples increases return and PPO learns to
+            # wait for the timing fallback instead of learning its own timing.
+            reward = PASS_REWARD if last and survived else 0.0
+            done = last and not survived
+            if done:
                 reward -= DEATH_PENALTY
-                done = True
+
             self.append(sample, reward, done)
             if self.buffer.full and not last:
                 self.update_buffer(samples[i + 1][3])
@@ -235,10 +240,12 @@ class Trainer:
                 self.update_buffer(0.0)
 
         if not survived and not samples and self.buffer.pos:
-            last = self.buffer.pos - 1
-            self.buffer.rewards[last] -= DEATH_PENALTY
-            self.buffer.dones[last] = 1.0
-            self.update_buffer(0.0)
+            # There was no PPO decision near this death. End the episode so
+            # GAE cannot leak into the next attempt, but do not attach the
+            # death penalty to the previous obstacle's successful action.
+            self.buffer.dones[self.buffer.pos - 1] = 1.0
+            if self.buffer.full:
+                self.update_buffer(0.0)
 
         self.outcomes_since_save += 1
         # Persist every 16 passed obstacles, but always persist a death.
