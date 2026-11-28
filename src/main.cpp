@@ -149,7 +149,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             std::clamp(nearestDistance / std::max(triggerDistance, 1.0f), 0.0f, 2.0f),
             std::clamp(nextGap / 200.0f, 0.0f, 2.0f),
             m_player1->m_isOnGround ? 1.0f : 0.0f,
-            std::clamp(m_player1->m_yVelocity / 20.0f, -1.0f, 1.0f)
+            std::clamp(static_cast<float>(m_player1->m_yVelocity) / 20.0f, -1.0f, 1.0f)
         };
 
         const float probability = autogd::g_policy.predict(state);
