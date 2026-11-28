@@ -17,7 +17,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-NeuralPolicy g_policy;
+PPOPolicy g_policy;
 TimingOptimizer g_timing;
 bool g_policyLoaded = false;
 
@@ -562,7 +562,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         bool hasJumpState = false;
         float jumpDistance = 0.0f;
         autogd::State jumpState{};
-        std::vector<autogd::State> waitStates;
+        std::vector<autogd::RolloutStep> rollout;
         float lastProbability = 0.0f;
     };
 
@@ -625,7 +625,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             fields->observationCooldown = 0;
             fields->hasJumpedForTarget = false;
             fields->hasJumpState = false;
-            fields->waitStates.clear();
+            fields->rollout.clear();
         }
 
         // If a target is active, keep learning about that exact target instead
@@ -651,51 +651,58 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             nearestDistance,
             autogd::g_policy.historyFeatures()
         );
-        const float probability = autogd::g_policy.predict(state);
-        fields->lastProbability = probability;
 
-        if (autogd::learningEnabled()) {
-            if (fields->observationCooldown <= 0) {
-                fields->waitStates.push_back(state);
-                fields->observationCooldown = autogd::ObservationIntervalFrames;
-            } else {
-                --fields->observationCooldown;
-            }
-        }
-
-        // Before enough real outcomes exist, a conservative distance rule
-        // gathers the first examples. After warm-up, the learned network can
-        // request an earlier jump; the close-range fallback prevents a blank
-        // or poorly trained model from suppressing every action.
         if (fields->targetJumpDistance < 0.0f) return;
 
-        // A repeated failure on the same obstacle pattern changes the selected
-        // timing on the next attempt (earlier/later sweep). The neural network
-        // can nudge this per-pattern distance after it has enough experience.
-        const float neuralNudge =
-            autogd::g_policy.ready() && fields->targetUseNeuralNudge
-                ? std::clamp((probability - 0.5f) * 100.0f, -36.0f, 36.0f)
-                : 0.0f;
+        // A known successful timing remains deterministic. For new or
+        // still-exploring patterns, PPO may choose an earlier press inside
+        // a bounded window; the calibrated timing remains the safety fallback.
         const float decisionDistance = std::clamp(
-            fields->targetJumpDistance + neuralNudge,
+            fields->targetJumpDistance,
             8.0f,
             320.0f
         );
+        const bool ppoAllowed =
+            fields->targetUseNeuralNudge || fields->targetExploring;
+        const bool insidePolicyWindow =
+            ppoAllowed &&
+            nearestDistance > decisionDistance &&
+            nearestDistance <= decisionDistance + 64.0f;
 
-        if (m_player1->m_isRobot && autogd::g_policy.ready() &&
-            fields->targetUseNeuralNudge) {
-            const int learnedHoldAdjustment = probability > 0.68f ? 1 :
-                (probability < 0.32f ? -1 : 0);
-            fields->targetHoldFrames = std::clamp(
-                fields->targetHoldFrames + learnedHoldAdjustment,
-                1,
-                12
-            );
-        } else if (!m_player1->m_isRobot) {
-            fields->targetHoldFrames = 1;
+        bool ppoSelectedJump = false;
+        if (insidePolicyWindow) {
+            if (fields->observationCooldown <= 0) {
+                const auto decision = autogd::g_policy.chooseAction(
+                    state,
+                    autogd::learningEnabled()
+                );
+                fields->lastProbability = decision.jumpProbability;
+
+                if (autogd::learningEnabled() && fields->rollout.size() < 256) {
+                    fields->rollout.push_back({
+                        state,
+                        decision.action,
+                        decision.oldLogProbability,
+                        decision.value
+                    });
+                }
+
+                fields->observationCooldown =
+                    autogd::ObservationIntervalFrames;
+                ppoSelectedJump = decision.action == 1;
+            } else {
+                --fields->observationCooldown;
+            }
+        } else if (fields->observationCooldown > 0) {
+            --fields->observationCooldown;
         }
-        const bool learnedDecision = autogd::g_policy.ready();
-        if (nearestDistance > decisionDistance) return;
+
+        // If PPO waits, it can keep observing the approach. At the calibrated
+        // distance AutoGD still executes the known timing rather than missing
+        // the obstacle because an untrained policy selected "wait".
+        if (!ppoSelectedJump && nearestDistance > decisionDistance) {
+            return;
+        }
 
         fields->jumpState = state;
         fields->jumpDistance = nearestDistance;
@@ -707,9 +714,9 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         fields->releaseFramesRemaining = std::max(1, fields->targetHoldFrames);
 
         log::info(
-            "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, worldExamples={}",
-            learnedDecision ? "neural" : "fallback",
-            probability,
+            "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, PPO decisions={}",
+            ppoSelectedJump ? "PPO" : "timing fallback",
+            fields->lastProbability,
             static_cast<unsigned int>(nearest->m_objectType),
             nearestDistance,
             autogd::g_policy.sampleCount()
@@ -739,7 +746,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 fields->targetUseNeuralNudge = planned.useNeuralNudge;
                 fields->targetExploring = planned.exploring;
                 fields->targetRightX = object->getObjectRect().getMaxX();
-                fields->waitStates.clear();
+                fields->rollout.clear();
                 fields->hasJumpState = false;
                 fields->jumpDistance = 0.0f;
             }
@@ -827,34 +834,8 @@ private:
             survived
         );
 
-        if (autogd::learningEnabled() && !fields->waitStates.empty()) {
-            if (survived) {
-                // A safe wait is a "do not jump yet" example. If the eventual
-                // jump also cleared the target, that timing is rewarded.
-                for (const auto& state : fields->waitStates) {
-                    autogd::g_policy.learn(state, 0.0f);
-                }
-                if (fields->hasJumpState) {
-                    autogd::g_policy.learn(fields->jumpState, 1.0f);
-                }
-            } else if (fields->hasJumpState) {
-                // A failed press must not be taught as a good jump. The
-                // timing search records the failure and chooses a new schedule
-                // next attempt; the network learns that this action was bad.
-                for (const auto& state : fields->waitStates) {
-                    autogd::g_policy.learn(state, 0.0f);
-                }
-                autogd::g_policy.learn(fields->jumpState, 0.0f);
-            } else {
-                // No input occurred before death. Only the final sampled
-                // grounded state is a candidate for an earlier press.
-                for (std::size_t i = 0; i < fields->waitStates.size(); ++i) {
-                    autogd::g_policy.learn(
-                        fields->waitStates[i],
-                        i + 1 == fields->waitStates.size() ? 1.0f : 0.0f
-                    );
-                }
-            }
+        if (autogd::learningEnabled() && !fields->rollout.empty()) {
+            autogd::g_policy.trainRollout(fields->rollout, survived);
         }
 
         autogd::g_policy.recordOutcome(survived);
@@ -881,7 +862,7 @@ private:
         fields->hasJumpedForTarget = false;
         fields->hasJumpState = false;
         fields->jumpDistance = 0.0f;
-        fields->waitStates.clear();
+        fields->rollout.clear();
     }
 
     void ensureStatusLabel() {

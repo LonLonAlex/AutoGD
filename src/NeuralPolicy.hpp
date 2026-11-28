@@ -32,39 +32,230 @@ struct ActionMemory {
     float outcome = 0.0f;
 };
 
-struct Experience {
-    State state{};
-    float target = 0.0f;
+struct PolicyDecision {
+    int action = 0;                 // 0 = wait/release, 1 = jump/press
+    float oldLogProbability = 0.0f;
+    float value = 0.0f;
+    float jumpProbability = 0.0f;
 };
 
-class NeuralPolicy {
-public:
-    static constexpr std::size_t InputCount =
-        GlobalFeatureCount + ActionHistoryFeatureCount +
-        ObservationObjectCount * FeaturesPerObject;
-    static constexpr std::size_t HiddenCount = 48;
+struct RolloutStep {
+    State state{};
+    int action = 0;
+    float oldLogProbability = 0.0f;
+    float value = 0.0f;
+};
 
-    NeuralPolicy() {
-        // Small deterministic weights keep the initial policy cautious.
-        std::uint64_t seed = 0x9E3779B97F4A7C15ull;
-        for (auto& row : m_w1) {
-            for (auto& weight : row) {
-                weight = randomSigned(seed) * 0.025f;
+namespace ppo_detail {
+
+template <class T>
+void appendPod(geode::ByteVector& bytes, const T& value) {
+    const auto* begin = reinterpret_cast<const std::uint8_t*>(&value);
+    bytes.insert(bytes.end(), begin, begin + sizeof(T));
+}
+
+template <class T>
+bool readPod(const geode::ByteVector& bytes, std::size_t& cursor, T& value) {
+    if (cursor > bytes.size() || sizeof(T) > bytes.size() - cursor) return false;
+    std::memcpy(&value, bytes.data() + cursor, sizeof(T));
+    cursor += sizeof(T);
+    return true;
+}
+
+inline bool readFiniteFloat(
+    const geode::ByteVector& bytes,
+    std::size_t& cursor,
+    float& value
+) {
+    return readPod(bytes, cursor, value) && std::isfinite(value);
+}
+
+inline float randomSigned(std::uint64_t& seed) {
+    seed ^= seed >> 12;
+    seed ^= seed << 25;
+    seed ^= seed >> 27;
+    const auto value = seed * 0x2545F4914F6CDD1Dull;
+    const auto mantissa = static_cast<std::uint32_t>(value >> 40);
+    return (static_cast<float>(mantissa) / 8388607.5f) - 1.0f;
+}
+
+} // namespace ppo_detail
+
+// Small fully-connected network used by the PPO actor and critic.
+// The networks are intentionally independent, as in the GeoDashML PPO layout.
+template <std::size_t OutputCount>
+class PPOModel {
+public:
+    static constexpr std::size_t InputCount = State{}.size();
+    static constexpr std::size_t HiddenCount = 64;
+    static constexpr std::size_t W1Offset = 0;
+    static constexpr std::size_t B1Offset = HiddenCount * InputCount;
+    static constexpr std::size_t W2Offset = B1Offset + HiddenCount;
+    static constexpr std::size_t B2Offset = W2Offset + OutputCount * HiddenCount;
+    static constexpr std::size_t ParameterCount = B2Offset + OutputCount;
+
+    struct ForwardResult {
+        std::array<float, HiddenCount> hidden{};
+        std::array<float, OutputCount> output{};
+    };
+
+    void initialize(
+        std::uint64_t seed,
+        const std::array<float, OutputCount>& outputBias
+    ) {
+        for (std::size_t h = 0; h < HiddenCount; ++h) {
+            for (std::size_t i = 0; i < InputCount; ++i) {
+                m_parameters[W1Offset + h * InputCount + i] =
+                    ppo_detail::randomSigned(seed) * 0.0125f;
+            }
+            m_parameters[B1Offset + h] = 0.0f;
+        }
+        for (std::size_t o = 0; o < OutputCount; ++o) {
+            for (std::size_t h = 0; h < HiddenCount; ++h) {
+                m_parameters[W2Offset + o * HiddenCount + h] =
+                    ppo_detail::randomSigned(seed) * 0.01f;
+            }
+            m_parameters[B2Offset + o] = outputBias[o];
+        }
+    }
+
+    ForwardResult evaluate(const State& state) const {
+        ForwardResult result;
+        for (std::size_t h = 0; h < HiddenCount; ++h) {
+            float sum = m_parameters[B1Offset + h];
+            const auto row = W1Offset + h * InputCount;
+            for (std::size_t i = 0; i < InputCount; ++i) {
+                sum += m_parameters[row + i] * state[i];
+            }
+            result.hidden[h] = std::tanh(sum);
+        }
+
+        for (std::size_t o = 0; o < OutputCount; ++o) {
+            float sum = m_parameters[B2Offset + o];
+            const auto row = W2Offset + o * HiddenCount;
+            for (std::size_t h = 0; h < HiddenCount; ++h) {
+                sum += m_parameters[row + h] * result.hidden[h];
+            }
+            result.output[o] = sum;
+        }
+        return result;
+    }
+
+    void accumulateGradient(
+        const State& state,
+        const ForwardResult& forward,
+        const std::array<float, OutputCount>& outputGradient,
+        std::array<float, ParameterCount>& gradient
+    ) const {
+        std::array<float, HiddenCount> hiddenGradient{};
+
+        for (std::size_t o = 0; o < OutputCount; ++o) {
+            gradient[B2Offset + o] += outputGradient[o];
+            const auto row = W2Offset + o * HiddenCount;
+            for (std::size_t h = 0; h < HiddenCount; ++h) {
+                gradient[row + h] += outputGradient[o] * forward.hidden[h];
+                hiddenGradient[h] += outputGradient[o] * m_parameters[row + h];
             }
         }
-        for (auto& weight : m_w2) {
-            weight = randomSigned(seed) * 0.025f;
+
+        for (std::size_t h = 0; h < HiddenCount; ++h) {
+            const float delta = hiddenGradient[h] *
+                (1.0f - forward.hidden[h] * forward.hidden[h]);
+            gradient[B1Offset + h] += delta;
+            const auto row = W1Offset + h * InputCount;
+            for (std::size_t i = 0; i < InputCount; ++i) {
+                gradient[row + i] += delta * state[i];
+            }
         }
-        m_b2 = -0.35f;
+    }
+
+    void applyGradient(
+        const std::array<float, ParameterCount>& gradient,
+        float scale,
+        float learningRate
+    ) {
+        double normSquared = 0.0;
+        for (float value : gradient) {
+            const double scaled = static_cast<double>(value * scale);
+            normSquared += scaled * scaled;
+        }
+
+        const float norm = static_cast<float>(std::sqrt(normSquared));
+        const float clipScale = norm > 0.5f ? 0.5f / norm : 1.0f;
+
+        ++m_adamStep;
+        const float correction1 = 1.0f -
+            std::pow(0.9f, static_cast<float>(m_adamStep));
+        const float correction2 = 1.0f -
+            std::pow(0.999f, static_cast<float>(m_adamStep));
+
+        for (std::size_t i = 0; i < ParameterCount; ++i) {
+            const float g = gradient[i] * scale * clipScale;
+            m_firstMoment[i] = 0.9f * m_firstMoment[i] + 0.1f * g;
+            m_secondMoment[i] = 0.999f * m_secondMoment[i] + 0.001f * g * g;
+
+            const float first = m_firstMoment[i] / std::max(correction1, 1.0e-8f);
+            const float second = m_secondMoment[i] / std::max(correction2, 1.0e-8f);
+            m_parameters[i] -= learningRate * first /
+                (std::sqrt(second) + 1.0e-8f);
+        }
+    }
+
+    void saveTo(geode::ByteVector& bytes) const {
+        for (float value : m_parameters) ppo_detail::appendPod(bytes, value);
+        for (float value : m_firstMoment) ppo_detail::appendPod(bytes, value);
+        for (float value : m_secondMoment) ppo_detail::appendPod(bytes, value);
+        ppo_detail::appendPod(bytes, m_adamStep);
+    }
+
+    bool loadFrom(const geode::ByteVector& bytes, std::size_t& cursor) {
+        for (auto& value : m_parameters) {
+            if (!ppo_detail::readFiniteFloat(bytes, cursor, value)) return false;
+        }
+        for (auto& value : m_firstMoment) {
+            if (!ppo_detail::readFiniteFloat(bytes, cursor, value)) return false;
+        }
+        for (auto& value : m_secondMoment) {
+            if (!ppo_detail::readFiniteFloat(bytes, cursor, value)) return false;
+        }
+        return ppo_detail::readPod(bytes, cursor, m_adamStep);
+    }
+
+private:
+    std::array<float, ParameterCount> m_parameters{};
+    std::array<float, ParameterCount> m_firstMoment{};
+    std::array<float, ParameterCount> m_secondMoment{};
+    std::uint64_t m_adamStep = 0;
+};
+
+class PPOPolicy {
+public:
+    static constexpr std::size_t InputCount = State{}.size();
+    static constexpr std::size_t HiddenCount = PPOModel<2>::HiddenCount;
+    static constexpr float Gamma = 0.99f;
+    static constexpr float GaeLambda = 0.95f;
+    static constexpr float ClipRange = 0.20f;
+    static constexpr float EntropyCoefficient = 0.01f;
+    static constexpr float LearningRate = 0.0003f;
+    static constexpr int TrainingEpochs = 4;
+
+    PPOPolicy() {
+        // Begin cautiously: wait has a higher initial probability than jump.
+        m_actor.initialize(
+            0xA0761D6478BD642Full,
+            std::array<float, 2>{0.0f, -1.10f}
+        );
+        m_critic.initialize(
+            0xE7037ED1A0B428DBull,
+            std::array<float, 1>{0.0f}
+        );
     }
 
     bool load() {
         auto result = geode::utils::file::readBinary(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v5.bin"
+            geode::Mod::get()->getPersistentDir() / "autogd-ppo-v1.bin"
         );
-        if (!result) {
-            return loadLegacyV4();
-        }
+        if (!result) return false;
 
         const auto& bytes = result.unwrap();
         std::size_t cursor = 0;
@@ -72,21 +263,20 @@ public:
         std::uint32_t version = 0;
         std::uint32_t inputCount = 0;
         std::uint32_t hiddenCount = 0;
-        std::uint64_t successes = 0;
-        std::uint64_t failures = 0;
-        std::uint64_t experienceCount = 0;
         std::uint32_t historyCount = 0;
         std::uint32_t historyHead = 0;
 
-        if (!readPod(bytes, cursor, magic) ||
-            !readPod(bytes, cursor, version) ||
-            !readPod(bytes, cursor, inputCount) ||
-            !readPod(bytes, cursor, hiddenCount) ||
-            !readPod(bytes, cursor, successes) ||
-            !readPod(bytes, cursor, failures) ||
-            !readPod(bytes, cursor, experienceCount) ||
-            !readPod(bytes, cursor, historyCount) ||
-            !readPod(bytes, cursor, historyHead)) {
+        if (!ppo_detail::readPod(bytes, cursor, magic) ||
+            !ppo_detail::readPod(bytes, cursor, version) ||
+            !ppo_detail::readPod(bytes, cursor, inputCount) ||
+            !ppo_detail::readPod(bytes, cursor, hiddenCount) ||
+            !ppo_detail::readPod(bytes, cursor, m_successes) ||
+            !ppo_detail::readPod(bytes, cursor, m_failures) ||
+            !ppo_detail::readPod(bytes, cursor, m_decisions) ||
+            !ppo_detail::readPod(bytes, cursor, m_updates) ||
+            !ppo_detail::readPod(bytes, cursor, historyCount) ||
+            !ppo_detail::readPod(bytes, cursor, historyHead) ||
+            !ppo_detail::readPod(bytes, cursor, m_rng)) {
             return false;
         }
 
@@ -96,103 +286,179 @@ public:
             return false;
         }
 
-        constexpr std::size_t WeightCount =
-            HiddenCount * InputCount + HiddenCount + HiddenCount + 1;
-        constexpr std::size_t HistoryBytes =
-            ActionHistoryCount * FeaturesPerAction * sizeof(float);
-        const std::size_t bytesPerExperience = sizeof(float) * (InputCount + 1);
-        if (cursor > bytes.size() ||
-            experienceCount > (bytes.size() - cursor) / bytesPerExperience) {
-            return false;
-        }
-        const std::size_t expectedBytes =
-            cursor + WeightCount * sizeof(float) + HistoryBytes +
-            static_cast<std::size_t>(experienceCount) * bytesPerExperience;
-        if (expectedBytes != bytes.size()) {
+        if (!m_actor.loadFrom(bytes, cursor) ||
+            !m_critic.loadFrom(bytes, cursor)) {
             return false;
         }
 
-        auto w1 = m_w1;
-        auto b1 = m_b1;
-        auto w2 = m_w2;
-        float b2 = 0.0f;
-
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            for (std::size_t i = 0; i < InputCount; ++i) {
-                if (!readFiniteFloat(bytes, cursor, w1[h][i])) return false;
-            }
-        }
-        for (auto& value : b1) {
-            if (!readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        for (auto& value : w2) {
-            if (!readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        if (!readFiniteFloat(bytes, cursor, b2)) return false;
-
-        auto actionHistory = m_actionHistory;
-        for (auto& action : actionHistory) {
-            if (!readFiniteFloat(bytes, cursor, action.distance) ||
-                !readFiniteFloat(bytes, cursor, action.holdFrames) ||
-                !readFiniteFloat(bytes, cursor, action.pressed) ||
-                !readFiniteFloat(bytes, cursor, action.outcome)) {
+        auto history = m_actionHistory;
+        for (auto& action : history) {
+            if (!ppo_detail::readFiniteFloat(bytes, cursor, action.distance) ||
+                !ppo_detail::readFiniteFloat(bytes, cursor, action.holdFrames) ||
+                !ppo_detail::readFiniteFloat(bytes, cursor, action.pressed) ||
+                !ppo_detail::readFiniteFloat(bytes, cursor, action.outcome)) {
                 return false;
             }
         }
+        if (cursor != bytes.size()) return false;
 
-        std::vector<Experience> experiences;
-        experiences.reserve(static_cast<std::size_t>(experienceCount));
-        for (std::uint64_t n = 0; n < experienceCount; ++n) {
-            Experience item;
-            for (auto& feature : item.state) {
-                if (!readFiniteFloat(bytes, cursor, feature)) return false;
-            }
-            if (!readFiniteFloat(bytes, cursor, item.target)) return false;
-            item.target = std::clamp(item.target, 0.0f, 1.0f);
-            experiences.push_back(item);
-        }
-
-        m_w1 = w1;
-        m_b1 = b1;
-        m_w2 = w2;
-        m_b2 = b2;
-        m_experiences = std::move(experiences);
-        m_actionHistory = actionHistory;
+        m_actionHistory = history;
         m_historyCount = historyCount;
         m_historyHead = historyHead;
-        m_successes = successes;
-        m_failures = failures;
         m_dirty = false;
         m_unsavedExamples = 0;
         return true;
     }
 
-    float predict(const State& state) const {
-        const auto hidden = forwardHidden(state);
-        float output = m_b2;
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            output += m_w2[h] * hidden[h];
+    PolicyDecision chooseAction(const State& state, bool explore) {
+        const auto actor = m_actor.evaluate(state);
+        const auto probabilities = softmax(actor.output);
+        const auto critic = m_critic.evaluate(state);
+
+        int action = 0;
+        if (explore) {
+            action = randomUnit() < probabilities[1] ? 1 : 0;
+        } else {
+            action = probabilities[1] >= probabilities[0] ? 1 : 0;
         }
-        return sigmoid(output);
+
+        return {
+            action,
+            std::log(std::max(probabilities[static_cast<std::size_t>(action)], 1.0e-8f)),
+            critic.output[0],
+            probabilities[1]
+        };
     }
 
-    // Every labelled example is retained in the persistent archive.
-    // The small replay batch is only a compute budget; it never discards data.
-    void learn(const State& state, float target, float learningRate = 0.0045f) {
-        target = std::clamp(target, 0.0f, 1.0f);
-        m_experiences.push_back(Experience{state, target});
+    float jumpProbability(const State& state) const {
+        return softmax(m_actor.evaluate(state).output)[1];
+    }
 
-        const auto newest = m_experiences.size() - 1;
-        const float lr = std::clamp(learningRate, 0.0001f, 0.02f);
-        trainOne(m_experiences[newest], lr);
+    // One rollout is the ordered sequence of policy decisions for one
+    // obstacle. The terminal reward is propagated through the sequence by GAE.
+    void trainRollout(const std::vector<RolloutStep>& rollout, bool survived) {
+        if (rollout.empty()) return;
 
-        const std::size_t replayCount = std::min<std::size_t>(12, m_experiences.size() - 1);
-        for (std::size_t i = 0; i < replayCount; ++i) {
-            const auto index = static_cast<std::size_t>(nextRandom() % m_experiences.size());
-            if (index == newest) continue;
-            trainOne(m_experiences[index], lr * 0.35f);
+        struct TrainingItem {
+            State state{};
+            int action = 0;
+            float oldLogProbability = 0.0f;
+            float oldValue = 0.0f;
+            float reward = 0.0f;
+            float advantage = 0.0f;
+            float targetValue = 0.0f;
+        };
+
+        std::vector<TrainingItem> batch;
+        batch.reserve(rollout.size());
+        for (std::size_t i = 0; i < rollout.size(); ++i) {
+            TrainingItem item;
+            item.state = rollout[i].state;
+            item.action = std::clamp(rollout[i].action, 0, 1);
+            item.oldLogProbability = rollout[i].oldLogProbability;
+            item.oldValue = rollout[i].value;
+            // Small decision cost encourages timely actions instead of waiting forever.
+            item.reward = -0.0015f;
+            if (i + 1 == rollout.size()) {
+                item.reward += survived ? 1.0f : -1.0f;
+            }
+            batch.push_back(std::move(item));
         }
 
+        float nextValue = 0.0f;
+        float gae = 0.0f;
+        for (std::size_t reverse = batch.size(); reverse > 0; --reverse) {
+            auto& item = batch[reverse - 1];
+            const float continuation = reverse == batch.size() ? 0.0f : 1.0f;
+            const float delta = item.reward +
+                Gamma * continuation * nextValue - item.oldValue;
+            gae = delta + Gamma * GaeLambda * continuation * gae;
+            item.advantage = gae;
+            item.targetValue = gae + item.oldValue;
+            nextValue = item.oldValue;
+        }
+
+        if (batch.size() > 1) {
+            float mean = 0.0f;
+            for (const auto& item : batch) mean += item.advantage;
+            mean /= static_cast<float>(batch.size());
+
+            float variance = 0.0f;
+            for (const auto& item : batch) {
+                const float difference = item.advantage - mean;
+                variance += difference * difference;
+            }
+            variance /= static_cast<float>(batch.size());
+            const float standardDeviation = std::sqrt(variance);
+            if (standardDeviation > 1.0e-6f) {
+                for (auto& item : batch) {
+                    item.advantage =
+                        (item.advantage - mean) / (standardDeviation + 1.0e-8f);
+                }
+            }
+        }
+
+        for (int epoch = 0; epoch < TrainingEpochs; ++epoch) {
+            std::array<float, PPOModel<2>::ParameterCount> actorGradient{};
+            std::array<float, PPOModel<1>::ParameterCount> criticGradient{};
+
+            for (const auto& item : batch) {
+                const auto actor = m_actor.evaluate(item.state);
+                const auto probabilities = softmax(actor.output);
+                const auto actionIndex = static_cast<std::size_t>(item.action);
+                const float newLogProbability =
+                    std::log(std::max(probabilities[actionIndex], 1.0e-8f));
+                const float ratio = std::exp(std::clamp(
+                    newLogProbability - item.oldLogProbability,
+                    -10.0f,
+                    10.0f
+                ));
+
+                float lossGradientByLogProbability = -ratio * item.advantage;
+                const bool clippedPositive =
+                    item.advantage > 0.0f && ratio > 1.0f + ClipRange;
+                const bool clippedNegative =
+                    item.advantage < 0.0f && ratio < 1.0f - ClipRange;
+                if (clippedPositive || clippedNegative) {
+                    lossGradientByLogProbability = 0.0f;
+                }
+
+                float entropy = 0.0f;
+                for (float probability : probabilities) {
+                    const float safeProbability = std::max(probability, 1.0e-8f);
+                    entropy -= safeProbability * std::log(safeProbability);
+                }
+
+                std::array<float, 2> actorOutputGradient{};
+                for (std::size_t action = 0; action < 2; ++action) {
+                    const float probability = probabilities[action];
+                    const float logProbability =
+                        std::log(std::max(probability, 1.0e-8f));
+                    const float selected = action == actionIndex ? 1.0f : 0.0f;
+                    actorOutputGradient[action] =
+                        lossGradientByLogProbability * (selected - probability) +
+                        EntropyCoefficient * probability * (logProbability + entropy);
+                }
+                m_actor.accumulateGradient(
+                    item.state, actor, actorOutputGradient, actorGradient
+                );
+
+                const auto critic = m_critic.evaluate(item.state);
+                const std::array<float, 1> criticOutputGradient = {
+                    critic.output[0] - item.targetValue
+                };
+                m_critic.accumulateGradient(
+                    item.state, critic, criticOutputGradient, criticGradient
+                );
+            }
+
+            const float gradientScale = 1.0f / static_cast<float>(batch.size());
+            m_actor.applyGradient(actorGradient, gradientScale, LearningRate);
+            m_critic.applyGradient(criticGradient, gradientScale, LearningRate);
+        }
+
+        m_decisions += static_cast<std::uint64_t>(rollout.size());
+        ++m_updates;
         m_dirty = true;
         ++m_unsavedExamples;
     }
@@ -203,7 +469,8 @@ public:
             ? m_historyHead
             : 0;
         for (std::size_t slot = 0; slot < m_historyCount; ++slot) {
-            const auto& action = m_actionHistory[(first + slot) % ActionHistoryCount];
+            const auto& action =
+                m_actionHistory[(first + slot) % ActionHistoryCount];
             const auto base = slot * FeaturesPerAction;
             features[base + 0] = action.distance;
             features[base + 1] = action.holdFrames;
@@ -216,11 +483,15 @@ public:
     void rememberAction(float distance, int holdFrames, bool pressed, bool survived) {
         auto& action = m_actionHistory[m_historyHead];
         action.distance = std::clamp(distance / 1800.0f, 0.0f, 1.5f);
-        action.holdFrames = std::clamp(static_cast<float>(holdFrames) / 30.0f, 0.0f, 1.0f);
+        action.holdFrames = std::clamp(
+            static_cast<float>(holdFrames) / 30.0f, 0.0f, 1.0f
+        );
         action.pressed = pressed ? 1.0f : 0.0f;
         action.outcome = survived ? 1.0f : -1.0f;
         m_historyHead = (m_historyHead + 1) % ActionHistoryCount;
-        m_historyCount = std::min<std::size_t>(m_historyCount + 1, ActionHistoryCount);
+        m_historyCount = std::min<std::size_t>(
+            m_historyCount + 1, ActionHistoryCount
+        );
         m_dirty = true;
         ++m_unsavedExamples;
     }
@@ -229,65 +500,44 @@ public:
         if (survived) ++m_successes;
         else ++m_failures;
         m_dirty = true;
+        ++m_unsavedExamples;
     }
 
     bool save() {
         if (!m_dirty) return true;
 
         geode::ByteVector bytes;
-        constexpr std::size_t FixedFloats =
-            HiddenCount * InputCount + HiddenCount + HiddenCount + 1;
-        constexpr std::size_t HistoryBytes =
-            ActionHistoryCount * FeaturesPerAction * sizeof(float);
-        constexpr std::size_t HeaderBytes = 48;
-        const std::size_t bytesPerExperience = sizeof(float) * (InputCount + 1);
-        if (m_experiences.size() >
-            (std::numeric_limits<std::size_t>::max() - HeaderBytes -
-             FixedFloats * sizeof(float) - HistoryBytes) / bytesPerExperience) {
-            return false;
-        }
+        bytes.reserve(64 + 3 * (
+            PPOModel<2>::ParameterCount + PPOModel<1>::ParameterCount
+        ) * sizeof(float));
 
-        bytes.reserve(
-            HeaderBytes + FixedFloats * sizeof(float) + HistoryBytes +
-            m_experiences.size() * bytesPerExperience
-        );
+        ppo_detail::appendPod(bytes, FileMagic);
+        ppo_detail::appendPod(bytes, FileVersion);
+        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(InputCount));
+        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(HiddenCount));
+        ppo_detail::appendPod(bytes, m_successes);
+        ppo_detail::appendPod(bytes, m_failures);
+        ppo_detail::appendPod(bytes, m_decisions);
+        ppo_detail::appendPod(bytes, m_updates);
+        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(m_historyCount));
+        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(m_historyHead));
+        ppo_detail::appendPod(bytes, m_rng);
 
-        appendPod(bytes, FileMagic);
-        appendPod(bytes, FileVersion);
-        appendPod(bytes, static_cast<std::uint32_t>(InputCount));
-        appendPod(bytes, static_cast<std::uint32_t>(HiddenCount));
-        appendPod(bytes, m_successes);
-        appendPod(bytes, m_failures);
-        appendPod(bytes, static_cast<std::uint64_t>(m_experiences.size()));
-        appendPod(bytes, static_cast<std::uint32_t>(m_historyCount));
-        appendPod(bytes, static_cast<std::uint32_t>(m_historyHead));
-
-        for (const auto& row : m_w1) {
-            for (float value : row) appendPod(bytes, value);
-        }
-        for (float value : m_b1) appendPod(bytes, value);
-        for (float value : m_w2) appendPod(bytes, value);
-        appendPod(bytes, m_b2);
+        m_actor.saveTo(bytes);
+        m_critic.saveTo(bytes);
 
         for (const auto& action : m_actionHistory) {
-            appendPod(bytes, action.distance);
-            appendPod(bytes, action.holdFrames);
-            appendPod(bytes, action.pressed);
-            appendPod(bytes, action.outcome);
+            ppo_detail::appendPod(bytes, action.distance);
+            ppo_detail::appendPod(bytes, action.holdFrames);
+            ppo_detail::appendPod(bytes, action.pressed);
+            ppo_detail::appendPod(bytes, action.outcome);
         }
 
-        for (const auto& item : m_experiences) {
-            for (float value : item.state) appendPod(bytes, value);
-            appendPod(bytes, item.target);
-        }
-
-        auto writeResult = geode::utils::file::writeBinarySafe(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v5.bin",
+        auto result = geode::utils::file::writeBinarySafe(
+            geode::Mod::get()->getPersistentDir() / "autogd-ppo-v1.bin",
             bytes
         );
-        if (!writeResult) {
-            return false;
-        }
+        if (!result) return false;
 
         m_dirty = false;
         m_unsavedExamples = 0;
@@ -296,196 +546,27 @@ public:
 
     std::uint64_t successCount() const { return m_successes; }
     std::uint64_t failureCount() const { return m_failures; }
-    std::size_t sampleCount() const { return m_experiences.size(); }
+    std::size_t sampleCount() const { return static_cast<std::size_t>(m_decisions); }
     std::size_t unsavedCount() const { return m_unsavedExamples; }
-    bool ready() const { return m_experiences.size() >= 16; }
+    bool ready() const { return m_updates > 0; }
+    std::uint64_t updateCount() const { return m_updates; }
 
 private:
-    static constexpr std::uint32_t FileMagic = 0x35444741; // AGD5
-    static constexpr std::uint32_t FileVersion = 5;
+    static constexpr std::uint32_t FileMagic = 0x31504741; // AGP1
+    static constexpr std::uint32_t FileVersion = 1;
 
-    std::array<std::array<float, InputCount>, HiddenCount> m_w1{};
-    std::array<float, HiddenCount> m_b1{};
-    std::array<float, HiddenCount> m_w2{};
-    float m_b2 = 0.0f;
-
-    std::vector<Experience> m_experiences;
+    PPOModel<2> m_actor;
+    PPOModel<1> m_critic;
     std::array<ActionMemory, ActionHistoryCount> m_actionHistory{};
     std::size_t m_historyCount = 0;
     std::size_t m_historyHead = 0;
     std::uint64_t m_successes = 0;
     std::uint64_t m_failures = 0;
+    std::uint64_t m_decisions = 0;
+    std::uint64_t m_updates = 0;
     std::uint64_t m_rng = 0xD1B54A32D192ED03ull;
     std::size_t m_unsavedExamples = 0;
     bool m_dirty = false;
-
-    // Preserve the previous persistent brain when upgrading from v0.3.x.
-    // The feature layout changed, so old object observations are remapped
-    // around the newly inserted action-history feature block.
-    bool loadLegacyV4() {
-        auto result = geode::utils::file::readBinary(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v4.bin"
-        );
-        if (!result) return false;
-
-        constexpr std::size_t LegacyGlobalCount = 16;
-        constexpr std::size_t LegacyObjectCount = 16;
-        constexpr std::size_t LegacyFeaturesPerObject = 12;
-        constexpr std::size_t LegacyInputCount =
-            LegacyGlobalCount + LegacyObjectCount * LegacyFeaturesPerObject;
-        constexpr std::size_t LegacyHiddenCount = 32;
-
-        const auto& bytes = result.unwrap();
-        std::size_t cursor = 0;
-        std::uint32_t magic = 0;
-        std::uint32_t version = 0;
-        std::uint32_t inputCount = 0;
-        std::uint32_t hiddenCount = 0;
-        std::uint64_t successes = 0;
-        std::uint64_t failures = 0;
-        std::uint64_t experienceCount = 0;
-
-        if (!readPod(bytes, cursor, magic) ||
-            !readPod(bytes, cursor, version) ||
-            !readPod(bytes, cursor, inputCount) ||
-            !readPod(bytes, cursor, hiddenCount) ||
-            !readPod(bytes, cursor, successes) ||
-            !readPod(bytes, cursor, failures) ||
-            !readPod(bytes, cursor, experienceCount)) {
-            return false;
-        }
-
-        if (magic != 0x34444741u || version != 4 ||
-            inputCount != LegacyInputCount || hiddenCount != LegacyHiddenCount) {
-            return false;
-        }
-
-        constexpr std::size_t LegacyWeightCount =
-            LegacyHiddenCount * LegacyInputCount +
-            LegacyHiddenCount + LegacyHiddenCount + 1;
-        const std::size_t bytesPerExperience =
-            sizeof(float) * (LegacyInputCount + 1);
-        if (cursor > bytes.size() ||
-            experienceCount > (bytes.size() - cursor) / bytesPerExperience) {
-            return false;
-        }
-        const std::size_t expectedBytes =
-            cursor + LegacyWeightCount * sizeof(float) +
-            static_cast<std::size_t>(experienceCount) * bytesPerExperience;
-        if (expectedBytes != bytes.size()) return false;
-
-        std::array<std::array<float, LegacyInputCount>, LegacyHiddenCount> oldW1{};
-        std::array<float, LegacyHiddenCount> oldB1{};
-        std::array<float, LegacyHiddenCount> oldW2{};
-        float oldB2 = 0.0f;
-
-        for (auto& row : oldW1) {
-            for (auto& value : row) {
-                if (!readFiniteFloat(bytes, cursor, value)) return false;
-            }
-        }
-        for (auto& value : oldB1) {
-            if (!readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        for (auto& value : oldW2) {
-            if (!readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        if (!readFiniteFloat(bytes, cursor, oldB2)) return false;
-
-        auto migrated = std::vector<Experience>();
-        migrated.reserve(static_cast<std::size_t>(experienceCount));
-        for (std::uint64_t n = 0; n < experienceCount; ++n) {
-            std::array<float, LegacyInputCount> oldState{};
-            for (auto& value : oldState) {
-                if (!readFiniteFloat(bytes, cursor, value)) return false;
-            }
-
-            Experience item;
-            for (std::size_t i = 0; i < LegacyGlobalCount; ++i) {
-                item.state[i] = oldState[i];
-            }
-            for (std::size_t object = 0; object < LegacyObjectCount; ++object) {
-                for (std::size_t feature = 0; feature < LegacyFeaturesPerObject; ++feature) {
-                    const auto oldIndex =
-                        LegacyGlobalCount + object * LegacyFeaturesPerObject + feature;
-                    const auto newIndex =
-                        GlobalFeatureCount + ActionHistoryFeatureCount +
-                        object * FeaturesPerObject + feature;
-                    item.state[newIndex] = oldState[oldIndex];
-                }
-            }
-
-            if (!readFiniteFloat(bytes, cursor, item.target)) return false;
-            item.target = std::clamp(item.target, 0.0f, 1.0f);
-            migrated.push_back(item);
-        }
-
-        // Copy the legacy neurons while leaving new observation/history
-        // connections initialized by the new model constructor.
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            m_w1[h].fill(0.0f);
-            m_b1[h] = 0.0f;
-            m_w2[h] = 0.0f;
-        }
-        for (std::size_t h = 0; h < LegacyHiddenCount; ++h) {
-            m_b1[h] = oldB1[h];
-            m_w2[h] = oldW2[h];
-            for (std::size_t oldIndex = 0; oldIndex < LegacyInputCount; ++oldIndex) {
-                const auto newIndex = oldIndex < LegacyGlobalCount
-                    ? oldIndex
-                    : GlobalFeatureCount + ActionHistoryFeatureCount +
-                        (oldIndex - LegacyGlobalCount);
-                m_w1[h][newIndex] = oldW1[h][oldIndex];
-            }
-        }
-        m_b2 = oldB2;
-        m_experiences = std::move(migrated);
-        m_successes = successes;
-        m_failures = failures;
-        m_dirty = true;
-        m_unsavedExamples = 1;
-
-        // Write the migrated model to the new, matching v5 load/save path.
-        (void)save();
-        return true;
-    }
-
-    template <class T>
-    static void appendPod(geode::ByteVector& bytes, const T& value) {
-        const auto* begin = reinterpret_cast<const std::uint8_t*>(&value);
-        bytes.insert(bytes.end(), begin, begin + sizeof(T));
-    }
-
-    template <class T>
-    static bool readPod(
-        const geode::ByteVector& bytes,
-        std::size_t& cursor,
-        T& value
-    ) {
-        if (cursor > bytes.size() || sizeof(T) > bytes.size() - cursor) {
-            return false;
-        }
-        std::memcpy(&value, bytes.data() + cursor, sizeof(T));
-        cursor += sizeof(T);
-        return true;
-    }
-
-    static bool readFiniteFloat(
-        const geode::ByteVector& bytes,
-        std::size_t& cursor,
-        float& value
-    ) {
-        return readPod(bytes, cursor, value) && std::isfinite(value);
-    }
-
-    static float randomSigned(std::uint64_t& seed) {
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        const auto value = seed * 0x2545F4914F6CDD1Dull;
-        const auto mantissa = static_cast<std::uint32_t>(value >> 40);
-        return (static_cast<float>(mantissa) / 8388607.5f) - 1.0f;
-    }
 
     std::uint64_t nextRandom() {
         m_rng ^= m_rng >> 12;
@@ -494,48 +575,19 @@ private:
         return m_rng * 0x2545F4914F6CDD1Dull;
     }
 
-    static float sigmoid(float value) {
-        value = std::clamp(value, -16.0f, 16.0f);
-        return 1.0f / (1.0f + std::exp(-value));
+    float randomUnit() {
+        return static_cast<float>(
+            static_cast<double>(nextRandom() >> 11) /
+            9007199254740992.0
+        );
     }
 
-    std::array<float, HiddenCount> forwardHidden(const State& state) const {
-        std::array<float, HiddenCount> hidden{};
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            float value = m_b1[h];
-            for (std::size_t i = 0; i < InputCount; ++i) {
-                value += m_w1[h][i] * state[i];
-            }
-            hidden[h] = std::tanh(value);
-        }
-        return hidden;
-    }
-
-    void trainOne(const Experience& item, float learningRate) {
-        const auto hidden = forwardHidden(item.state);
-        float outputRaw = m_b2;
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            outputRaw += m_w2[h] * hidden[h];
-        }
-
-        const float output = sigmoid(outputRaw);
-        const float outputDelta = output - item.target;
-        const auto oldOutputWeights = m_w2;
-
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            m_w2[h] -= learningRate * outputDelta * hidden[h];
-        }
-        m_b2 -= learningRate * outputDelta;
-
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            const float hiddenDelta =
-                outputDelta * oldOutputWeights[h] *
-                (1.0f - hidden[h] * hidden[h]);
-            for (std::size_t i = 0; i < InputCount; ++i) {
-                m_w1[h][i] -= learningRate * hiddenDelta * item.state[i];
-            }
-            m_b1[h] -= learningRate * hiddenDelta;
-        }
+    static std::array<float, 2> softmax(const std::array<float, 2>& logits) {
+        const float maximum = std::max(logits[0], logits[1]);
+        const float first = std::exp(std::clamp(logits[0] - maximum, -30.0f, 0.0f));
+        const float second = std::exp(std::clamp(logits[1] - maximum, -30.0f, 0.0f));
+        const float total = std::max(first + second, 1.0e-8f);
+        return {first / total, second / total};
     }
 };
 

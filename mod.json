@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "developer": "AutoGD Project",
-  "description": "Level-map lookahead, persistent action memory and learned press timing.",
+  "description": "PPO actor-critic autopilot with persistent reinforcement learning.",
   "tags": [
     "gameplay",
     "utility",

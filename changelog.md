@@ -1,5 +1,7 @@
-# AutoGD 0.4.0
+# AutoGD 0.5.0
 
- * Added a longer look-ahead over decoded level objects.
- * Added persistent action context and section-specific timing trials.
- * Retained the original AutoGD codebase, mod identity and settings panel.
+ * Replaced per-frame binary labels with PPO actor-critic reinforcement learning.
+ * Added GAE, clipped policy updates, entropy regularization and Adam optimizer.
+ * Added persistent PPO weights and optimizer state in a separate brain file.
+ * Kept AutoGD's original identity, settings panel, level observation and
+   per-pattern timing fallback.
