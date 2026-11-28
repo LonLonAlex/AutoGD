@@ -25,7 +25,7 @@ constexpr float DetectionDistance = 420.0f;
 constexpr float ObservationDistance = 1800.0f;
 constexpr float FallbackJumpDistance = 68.0f;
 constexpr int ObservationIntervalFrames = 2;
-constexpr std::size_t SaveAfterExamples = 1;
+constexpr std::size_t SaveAfterExamples = 16;
 
 void ensurePolicyLoaded() {
     if (g_policyLoaded) return;
@@ -856,7 +856,8 @@ private:
         fields->status->setString(fmt::format(
             "AutoGD: {} | PY {} | P {:.2f} | UPD {} | DATA {}",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
-            autogd::g_policy.runtimeReady() ? "OK" : "LOAD",
+            autogd::g_policy.runtimeFailed() ? "FAIL" :
+                (autogd::g_policy.runtimeReady() ? "OK" : "LOAD"),
             fields->lastProbability,
             autogd::g_policy.updateCount(),
             autogd::g_policy.sampleCount()

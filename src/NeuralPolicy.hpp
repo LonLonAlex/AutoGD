@@ -134,6 +134,7 @@ public:
         if (!launched) {
             closeHandle(parentIn);
             closeHandle(parentOut);
+            m_failed = true;
             log::error(
                 "AutoGD PPO: Python launch failed; install Python + numpy + torch"
             );
@@ -156,6 +157,8 @@ public:
         return false;
 #endif
     }
+
+    bool runtimeFailed() const { return m_failed; }
 
     PolicyDecision chooseAction(const State& state, bool explore) {
         PolicyDecision fallback{};
