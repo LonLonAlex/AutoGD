@@ -14,8 +14,8 @@
 
 namespace autogd {
 
-inline constexpr std::size_t ObservationObjectCount = 10;
-inline constexpr std::size_t FeaturesPerObject = 8;
+inline constexpr std::size_t ObservationObjectCount = 16;
+inline constexpr std::size_t FeaturesPerObject = 12;
 inline constexpr std::size_t GlobalFeatureCount = 16;
 
 using State = std::array<float, GlobalFeatureCount + ObservationObjectCount * FeaturesPerObject>;
@@ -46,7 +46,7 @@ public:
 
     bool load() {
         auto result = geode::utils::file::readBinary(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v3.bin"
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v4.bin"
         );
         if (!result) {
             return false;
@@ -226,8 +226,8 @@ public:
     bool ready() const { return m_experiences.size() >= 16; }
 
 private:
-    static constexpr std::uint32_t FileMagic = 0x33444741; // AGD3
-    static constexpr std::uint32_t FileVersion = 3;
+    static constexpr std::uint32_t FileMagic = 0x34444741; // AGD4
+    static constexpr std::uint32_t FileVersion = 4;
 
     std::array<std::array<float, InputCount>, HiddenCount> m_w1{};
     std::array<float, HiddenCount> m_b1{};
