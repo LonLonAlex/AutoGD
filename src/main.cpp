@@ -319,7 +319,6 @@ std::uint64_t patternSignature(
     mix(static_cast<std::uint64_t>(std::llround(std::abs(targetRect.size.height) / 4.0f)));
     mix(static_cast<std::uint64_t>(std::llround(target->getRotation() / 2.0f)));
     mix(player->m_isUpsideDown ? 1u : 0u);
-    mix(player->m_isMini ? 1u : 0u);
     mix(static_cast<std::uint64_t>(std::llround(player->m_playerSpeed * 100.0f)));
     mix(player->m_isRobot ? 1u : 0u);
 
@@ -547,11 +546,14 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
 class $modify(AutoGDPlayLayer, PlayLayer) {
     struct Fields {
         Ref<CCLabelBMFont> status;
-        bool releaseNextFrame = false;
+        bool buttonHeldByAuto = false;
+        int releaseFramesRemaining = 0;
         int targetObjectId = -1;
         std::uint64_t targetSignature = 0;
+        std::uint64_t levelMapSignature = 0;
         float targetJumpDistance = 68.0f;
         float targetRightX = 0.0f;
+        int targetHoldFrames = 1;
         int observationCooldown = 0;
         int statusCounter = 0;
         bool hasJumpedForTarget = false;
@@ -570,23 +572,27 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         this->ensureStatusLabel();
         this->updateStatusText();
 
-        if (fields->releaseNextFrame) {
-            this->handleButton(false, 1, true);
-            fields->releaseNextFrame = false;
+        if (fields->releaseFramesRemaining > 0) {
+            --fields->releaseFramesRemaining;
+            if (fields->releaseFramesRemaining == 0 && fields->buttonHeldByAuto) {
+                this->handleButton(false, 1, true);
+                fields->buttonHeldByAuto = false;
+            }
         }
 
         if (!m_player1 || m_player1->m_isDead || !m_objects) return;
+        this->ensureLevelMapSignature();
 
         // Finish the previous obstacle before observing the next one.
         this->confirmPassedTarget();
 
         if (!autogd::autoPlayEnabled()) return;
 
-        // The current controller issues cube-style jump taps. The observation
-        // already includes other modes, but their flight controls need their
-        // own action policy before they can be automated safely.
+        // Cube uses a one-tick click; Robot can use learned variable press
+        // lengths. Continuous flight modes still need a separate flight
+        // controller, so do not feed them cube-style taps.
         if (m_isPlatformer || m_player1->m_isShip || m_player1->m_isBird ||
-            m_player1->m_isBall || m_player1->m_isDart || m_player1->m_isRobot ||
+            m_player1->m_isBall || m_player1->m_isDart ||
             m_player1->m_isSpider || m_player1->m_isSwing) {
             return;
         }
@@ -601,8 +607,15 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         if (fields->targetObjectId < 0) {
             fields->targetObjectId = nearest->m_uniqueID;
-            fields->targetSignature = autogd::patternSignature(nearest, m_player1, m_objects);
-            fields->targetJumpDistance = autogd::g_timing.suggestedDistance(fields->targetSignature, autogd::FallbackJumpDistance);
+            fields->targetSignature = autogd::patternSignature(
+                nearest, m_player1, m_objects, fields->levelMapSignature
+            );
+            const auto planned = autogd::g_timing.suggestedAction(
+                fields->targetSignature,
+                autogd::FallbackJumpDistance
+            );
+            fields->targetJumpDistance = planned.distance;
+            fields->targetHoldFrames = m_player1->m_isRobot ? planned.holdFrames : 1;
             fields->targetRightX = nearest->getObjectRect().getMaxX();
             fields->observationCooldown = 0;
             fields->hasJumpedForTarget = false;
@@ -630,7 +643,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         const auto state = autogd::observeLevel(
             m_player1,
             m_objects,
-            nearestDistance
+            nearestDistance,
+            autogd::g_policy.historyFeatures()
         );
         const float probability = autogd::g_policy.predict(state);
         fields->lastProbability = probability;
@@ -654,13 +668,25 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // timing on the next attempt (earlier/later sweep). The neural network
         // can nudge this per-pattern distance after it has enough experience.
         const float neuralNudge = autogd::g_policy.ready()
-            ? std::clamp((probability - 0.5f) * 24.0f, -8.0f, 12.0f)
+            ? std::clamp((probability - 0.5f) * 100.0f, -36.0f, 36.0f)
             : 0.0f;
         const float decisionDistance = std::clamp(
             fields->targetJumpDistance + neuralNudge,
             8.0f,
-            280.0f
+            320.0f
         );
+
+        if (m_player1->m_isRobot && autogd::g_policy.ready()) {
+            const int learnedHoldAdjustment = probability > 0.68f ? 1 :
+                (probability < 0.32f ? -1 : 0);
+            fields->targetHoldFrames = std::clamp(
+                fields->targetHoldFrames + learnedHoldAdjustment,
+                1,
+                12
+            );
+        } else if (!m_player1->m_isRobot) {
+            fields->targetHoldFrames = 1;
+        }
         const bool learnedDecision = autogd::g_policy.ready();
         if (nearestDistance > decisionDistance) return;
 
@@ -670,7 +696,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         fields->hasJumpedForTarget = true;
 
         this->handleButton(true, 1, true);
-        fields->releaseNextFrame = true;
+        fields->buttonHeldByAuto = true;
+        fields->releaseFramesRemaining = std::max(1, fields->targetHoldFrames);
 
         log::info(
             "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, worldExamples={}",
@@ -691,13 +718,16 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             // not the stale target from the previous jump.
             if (object && autogd::isHazard(object->m_objectType) &&
                 object->m_uniqueID != fields->targetObjectId) {
-                fields->targetSignature =
-                    autogd::patternSignature(object, m_player1, m_objects);
-                fields->targetJumpDistance =
-                    autogd::g_timing.suggestedDistance(
-                        fields->targetSignature,
-                        autogd::FallbackJumpDistance
-                    );
+                this->ensureLevelMapSignature();
+                fields->targetSignature = autogd::patternSignature(
+                    object, m_player1, m_objects, fields->levelMapSignature
+                );
+                const auto planned = autogd::g_timing.suggestedAction(
+                    fields->targetSignature,
+                    autogd::FallbackJumpDistance
+                );
+                fields->targetJumpDistance = planned.distance;
+                fields->targetHoldFrames = m_player1->m_isRobot ? planned.holdFrames : 1;
                 fields->targetRightX = object->getObjectRect().getMaxX();
                 fields->waitStates.clear();
                 fields->hasJumpState = false;
@@ -712,18 +742,38 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         autogd::g_policy.save();
         autogd::g_timing.save();
-        fields->releaseNextFrame = false;
+        if (fields->buttonHeldByAuto) {
+            this->handleButton(false, 1, true);
+            fields->buttonHeldByAuto = false;
+        }
+        fields->releaseFramesRemaining = 0;
         this->clearTarget();
         PlayLayer::resetLevel();
     }
 
     void onQuit() {
+        auto* fields = m_fields.self();
+        if (fields->buttonHeldByAuto) {
+            this->handleButton(false, 1, true);
+            fields->buttonHeldByAuto = false;
+        }
+        fields->releaseFramesRemaining = 0;
         autogd::g_policy.save();
         autogd::g_timing.save();
         PlayLayer::onQuit();
     }
 
 private:
+    void ensureLevelMapSignature() {
+        auto* fields = m_fields.self();
+        if (fields->levelMapSignature != 0 || !m_objects) return;
+        fields->levelMapSignature = autogd::levelFingerprint(m_objects);
+        log::info(
+            "AutoGD: indexed {} gameplay objects in the loaded level map",
+            m_objects->count()
+        );
+    }
+
     GameObject* findTarget(int uniqueId) {
         if (!m_objects || uniqueId < 0) return nullptr;
         for (unsigned int i = 0; i < m_objects->count(); ++i) {
@@ -756,7 +806,15 @@ private:
         autogd::g_timing.record(
             fields->targetSignature,
             survived,
-            fields->hasJumpState ? fields->jumpDistance : -1.0f
+            fields->hasJumpState ? fields->jumpDistance : -1.0f,
+            fields->targetHoldFrames
+        );
+
+        autogd::g_policy.rememberAction(
+            fields->hasJumpState ? fields->jumpDistance : 0.0f,
+            fields->targetHoldFrames,
+            fields->hasJumpState,
+            survived
         );
 
         if (autogd::learningEnabled() && !fields->waitStates.empty()) {
@@ -770,31 +828,20 @@ private:
                     autogd::g_policy.learn(fields->jumpState, 1.0f);
                 }
             } else if (fields->hasJumpState) {
-                // If the failed jump was very close to the obstacle, teach
-                // the policy to try a little earlier on the next attempt.
-                const bool likelyLate = fields->jumpDistance < 112.0f;
-                const std::size_t positiveFrom =
-                    fields->waitStates.size() > 2
-                        ? fields->waitStates.size() - 2
-                        : 0;
-                for (std::size_t i = 0; i < fields->waitStates.size(); ++i) {
-                    autogd::g_policy.learn(
-                        fields->waitStates[i],
-                        likelyLate && i >= positiveFrom ? 1.0f : 0.0f
-                    );
+                // A failed press must not be taught as a good jump. The
+                // timing search records the failure and chooses a new schedule
+                // next attempt; the network learns that this action was bad.
+                for (const auto& state : fields->waitStates) {
+                    autogd::g_policy.learn(state, 0.0f);
                 }
                 autogd::g_policy.learn(fields->jumpState, 0.0f);
             } else {
-                // No jump happened before death: the most recent observations
-                // are the ones that should have triggered an earlier action.
-                const std::size_t positiveFrom =
-                    fields->waitStates.size() > 3
-                        ? fields->waitStates.size() - 3
-                        : 0;
+                // No input occurred before death. Only the final sampled
+                // grounded state is a candidate for an earlier press.
                 for (std::size_t i = 0; i < fields->waitStates.size(); ++i) {
                     autogd::g_policy.learn(
                         fields->waitStates[i],
-                        i >= positiveFrom ? 1.0f : 0.0f
+                        i + 1 == fields->waitStates.size() ? 1.0f : 0.0f
                     );
                 }
             }
@@ -817,6 +864,7 @@ private:
         fields->targetSignature = 0;
         fields->targetJumpDistance = autogd::FallbackJumpDistance;
         fields->targetRightX = 0.0f;
+        fields->targetHoldFrames = 1;
         fields->observationCooldown = 0;
         fields->hasJumpedForTarget = false;
         fields->hasJumpState = false;
