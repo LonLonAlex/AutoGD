@@ -8,14 +8,14 @@
 	"name": "AutoGD",
 	"version": "0.5.0",
 	"developers": ["AutoGD Project"],
-	"description": "Automatically finds an input sequence that clears a level, with the game itself as the verifier.",
+	"description": "AutoGD predictive level solver with reachability search and in-game verification.",
 	"tags": ["gameplay", "utility", "offline", "cheat"],
 	"links": {
 		"source": "https://github.com/LonLonAlex/AutoGD"
 	},
 	"issues": {
 		"info": "Report problems on the GitHub issue tracker.",
-		"url": "https://github.com/gdsolver/gdsolver/issues"
+		"url": "https://github.com/LonLonAlex/AutoGD/issues"
 	},
 	"settings": {
 		"play-menu": {
