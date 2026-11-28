@@ -1,0 +1,56 @@
+{
+  "geode": "v6.0.0",
+  "gd": {
+    "win": "2.2091"
+  },
+  "id": "autogd.autogd",
+  "name": "AutoGD",
+  "version": "0.1.0",
+  "developer": "AutoGD Project",
+  "description": "Experimental adaptive neural autopilot for Geometry Dash 2.2091.",
+  "tags": [
+    "gameplay",
+    "utility",
+    "offline"
+  ],
+  "settings": {
+    "auto-play": {
+      "type": "bool",
+      "name": "Enable Auto Play",
+      "description": "Turns on the experimental AutoGD controller. Initial build focuses on grounded spike-like obstacles.",
+      "default": false
+    },
+    "show-status": {
+      "type": "bool",
+      "name": "Show status overlay",
+      "description": "Displays the AutoGD state in the top-left corner during a level.",
+      "default": true
+    },
+    "trigger-distance": {
+      "type": "float",
+      "name": "Detection distance",
+      "description": "How far ahead AutoGD starts evaluating a detected obstacle. Tune this during testing.",
+      "default": 105,
+      "min": 55,
+      "max": 180,
+      "control": {
+        "slider": true,
+        "slider-step": 1,
+        "input": true
+      }
+    },
+    "learning-rate": {
+      "type": "float",
+      "name": "Learning rate",
+      "description": "Learning strength after a successful pass or a death following an AutoGD action.",
+      "default": 0.015,
+      "min": 0.001,
+      "max": 0.05,
+      "control": {
+        "slider": true,
+        "slider-step": 0.001,
+        "input": true
+      }
+    }
+  }
+}

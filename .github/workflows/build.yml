@@ -1,0 +1,36 @@
+name: AutoGD Cloud Build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build AutoGD for Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout AutoGD source
+        uses: actions/checkout@v4
+
+      - name: Build with the official Geode build action
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          sdk: given
+          target: Win64
+          build-config: Release
+          use-cpm-cache: true
+          use-lto: true
+
+      - name: Upload the .geode package
+        uses: actions/upload-artifact@v7
+        with:
+          name: AutoGD-Windows-x64
+          path: ${{ steps.build.outputs.build-output }}/*.geode
+          if-no-files-found: error
+          retention-days: 14

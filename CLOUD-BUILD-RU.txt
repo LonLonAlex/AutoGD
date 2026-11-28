@@ -1,0 +1,11 @@
+AutoGD: облачная сборка
+
+Локально большие компоненты ставить не нужно.
+
+1. Создай пустой Private-репозиторий AutoGD на https://github.com/new
+2. Открой CMD в папке AutoGD-Source.
+3. Выполни команды из README_RU.md, заменив USERNAME на свой GitHub-логин.
+4. GitHub -> Actions -> AutoGD Cloud Build.
+5. После зелёного Success скачай артефакт AutoGD-Windows-x64.
+
+Не запускай старые build.bat/build.ps1: локальные сборщики удалены.
