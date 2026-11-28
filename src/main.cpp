@@ -607,6 +607,24 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         auto* fields = m_fields.self();
         if (player == m_player1 && fields->targetObjectId >= 0) {
+            // GD may report a collision with the NEXT hazard while the
+            // previous target has not quite cleared the player's hitbox.
+            // Attribute the failed timing to the actual colliding hazard,
+            // not the stale target from the previous jump.
+            if (object && autogd::isHazard(object->m_objectType) &&
+                object->m_uniqueID != fields->targetObjectId) {
+                fields->targetSignature =
+                    autogd::patternSignature(object, m_player1, m_objects);
+                fields->targetJumpDistance =
+                    autogd::g_timing.suggestedDistance(
+                        fields->targetSignature,
+                        autogd::FallbackJumpDistance
+                    );
+                fields->targetRightX = object->getObjectRect().getMaxX();
+                fields->waitStates.clear();
+                fields->hasJumpState = false;
+                fields->jumpDistance = 0.0f;
+            }
             this->finishTarget(false);
         }
         PlayLayer::destroyPlayer(player, object);
