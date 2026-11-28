@@ -281,7 +281,7 @@ class Trainer:
         samples, self.active = self.active, []
         for index, sample in enumerate(samples):
             last = index + 1 == len(samples)
-            self.append(sample, ALIVE_REWARD, last)
+            self.append(sample, 0.0, last)
             if self.buffer.full and not last:
                 self.update_buffer(samples[index + 1][3])
             elif self.buffer.full and last:
