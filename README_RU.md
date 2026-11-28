@@ -21,9 +21,11 @@ observations and current cube/robot controller.
 - **Rewards:** a small per-decision cost, +1 for clearing the obstacle and -1
   for dying before clearing it.
 
-PPO only controls optional early decisions inside a bounded timing window.
-The existing per-pattern timing calibration remains as a safety fallback, and
-known successful timings are replayed unchanged. This is not a full physics
+PPO makes bounded early decisions on every obstacle, including patterns whose
+successful timing was already stored. Its window is limited to 64 game units
+before the calibrated timing; if the actor waits, the stored timing remains the
+fallback. Training is performed at each obstacle outcome and is saved after
+each completed training attempt. This is not a full physics
 simulator or exact death-frame predictor. Ship, UFO, wave, ball, spider and
 swing controllers are still outside the current autopilot's supported modes.
 

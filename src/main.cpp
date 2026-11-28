@@ -24,8 +24,10 @@ bool g_policyLoaded = false;
 constexpr float DetectionDistance = 420.0f;
 constexpr float ObservationDistance = 1800.0f;
 constexpr float FallbackJumpDistance = 68.0f;
-constexpr int ObservationIntervalFrames = 4;
-constexpr std::size_t SaveAfterExamples = 24;
+constexpr int ObservationIntervalFrames = 2;
+// trainRollout + rememberAction + recordOutcome normally reach this threshold
+// on every completed obstacle, so a crash cannot discard a long training run.
+constexpr std::size_t SaveAfterExamples = 3;
 
 void ensurePolicyLoaded() {
     if (g_policyLoaded) return;
@@ -456,9 +458,10 @@ protected:
         if (!m_statsLabel) return;
 
         m_statsLabel->setString(fmt::format(
-            "Cleared: {}   Failed: {}   Samples: {}",
+            "Cleared: {}   Failed: {}\nPPO updates: {}   Decisions: {}",
             autogd::g_policy.successCount(),
             autogd::g_policy.failureCount(),
+            autogd::g_policy.updateCount(),
             autogd::g_policy.sampleCount()
         ).c_str());
     }
@@ -662,10 +665,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             8.0f,
             320.0f
         );
-        const bool ppoAllowed =
-            fields->targetUseNeuralNudge || fields->targetExploring;
+        // PPO keeps learning even after TimingOptimizer has memorized a
+        // successful timing. Its early press is bounded to this small window;
+        // the calibrated timing remains the fallback if the actor keeps waiting.
         const bool insidePolicyWindow =
-            ppoAllowed &&
             nearestDistance > decisionDistance &&
             nearestDistance <= decisionDistance + 64.0f;
 
@@ -746,7 +749,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 fields->targetUseNeuralNudge = planned.useNeuralNudge;
                 fields->targetExploring = planned.exploring;
                 fields->targetRightX = object->getObjectRect().getMaxX();
-                fields->rollout.clear();
+                // Keep the rollout: the collision with this hazard is the
+                // terminal result of the decisions made immediately before it.
                 fields->hasJumpState = false;
                 fields->jumpDistance = 0.0f;
             }
@@ -835,7 +839,15 @@ private:
         );
 
         if (autogd::learningEnabled() && !fields->rollout.empty()) {
+            const auto decisions = fields->rollout.size();
             autogd::g_policy.trainRollout(fields->rollout, survived);
+            log::info(
+                "AutoGD PPO: update {} used {} decisions; outcome={}, total decisions={}",
+                autogd::g_policy.updateCount(),
+                decisions,
+                survived ? "clear" : "death",
+                autogd::g_policy.sampleCount()
+            );
         }
 
         autogd::g_policy.recordOutcome(survived);
@@ -890,9 +902,10 @@ private:
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
         fields->status->setString(fmt::format(
-            "AutoGD: {} | P {:.2f} | DATA {}",
+            "AutoGD: {} | P {:.2f} | UPD {} | DATA {}",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
             fields->lastProbability,
+            autogd::g_policy.updateCount(),
             autogd::g_policy.sampleCount()
         ).c_str());
     }
