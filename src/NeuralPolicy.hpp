@@ -207,7 +207,7 @@ public:
         }
 
         auto writeResult = geode::utils::file::writeBinarySafe(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v3.bin",
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v4.bin",
             bytes
         );
         if (!writeResult) {
@@ -327,6 +327,186 @@ private:
             }
             m_b1[h] -= learningRate * hiddenDelta;
         }
+    }
+};
+
+} // namespace autogd
+
+
+namespace autogd {
+
+struct TimingEntry {
+    std::uint64_t signature = 0;
+    std::uint32_t failures = 0;
+    bool solved = false;
+    float solvedDistance = -1.0f;
+};
+
+// A per-obstacle timing search. When the same pattern kills the player,
+// the next run deliberately tries a different jump distance. The calibration
+// file is independent from the neural model archive and is saved immediately.
+class TimingOptimizer {
+public:
+    bool load() {
+        auto result = geode::utils::file::readBinary(
+            geode::Mod::get()->getPersistentDir() / "autogd-timing-v1.bin"
+        );
+        if (!result) return false;
+
+        const auto& bytes = result.unwrap();
+        std::size_t cursor = 0;
+        std::uint32_t magic = 0;
+        std::uint32_t version = 0;
+        std::uint64_t count = 0;
+
+        if (!readPod(bytes, cursor, magic) ||
+            !readPod(bytes, cursor, version) ||
+            !readPod(bytes, cursor, count) ||
+            magic != FileMagic || version != FileVersion) {
+            return false;
+        }
+
+        constexpr std::size_t EntryBytes =
+            sizeof(std::uint64_t) + sizeof(std::uint32_t) +
+            sizeof(std::uint8_t) + sizeof(float);
+        if (count > (bytes.size() - cursor) / EntryBytes ||
+            cursor + static_cast<std::size_t>(count) * EntryBytes != bytes.size()) {
+            return false;
+        }
+
+        std::vector<TimingEntry> loaded;
+        loaded.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t i = 0; i < count; ++i) {
+            TimingEntry entry;
+            std::uint8_t solved = 0;
+            if (!readPod(bytes, cursor, entry.signature) ||
+                !readPod(bytes, cursor, entry.failures) ||
+                !readPod(bytes, cursor, solved) ||
+                !readPod(bytes, cursor, entry.solvedDistance)) {
+                return false;
+            }
+            if (solved > 1 || !std::isfinite(entry.solvedDistance)) return false;
+            entry.solved = solved != 0;
+            loaded.push_back(entry);
+        }
+
+        m_entries = std::move(loaded);
+        return true;
+    }
+
+    float suggestedDistance(std::uint64_t signature, float fallback) const {
+        const auto* entry = find(signature);
+        if (!entry) return fallback;
+        if (entry->solved) return entry->solvedDistance;
+
+        static constexpr std::array<float, 16> Trials = {
+            68.0f, 84.0f, 52.0f, 100.0f,
+            36.0f, 116.0f, 24.0f, 132.0f,
+            148.0f, 164.0f, 180.0f, 196.0f,
+            212.0f, 228.0f, 244.0f, 260.0f
+        };
+
+        if (entry->failures < Trials.size()) {
+            return Trials[entry->failures];
+        }
+        return 260.0f + static_cast<float>(entry->failures - Trials.size() + 1) * 16.0f;
+    }
+
+    void record(std::uint64_t signature, bool survived, float actualJumpDistance) {
+        auto* entry = find(signature);
+        if (!entry) {
+            m_entries.push_back(TimingEntry{signature});
+            entry = &m_entries.back();
+        }
+
+        if (entry->solved) return;
+
+        if (survived) {
+            entry->solved = true;
+            // -1 means the obstacle was passed without jumping.
+            entry->solvedDistance = actualJumpDistance;
+        } else if (entry->failures < std::numeric_limits<std::uint32_t>::max()) {
+            ++entry->failures;
+        }
+
+        if (!save()) {
+            log::warn("AutoGD: failed to save obstacle timing calibration");
+        }
+    }
+
+    bool save() const {
+        geode::ByteVector bytes;
+        constexpr std::size_t EntryBytes =
+            sizeof(std::uint64_t) + sizeof(std::uint32_t) +
+            sizeof(std::uint8_t) + sizeof(float);
+        bytes.reserve(16 + m_entries.size() * EntryBytes);
+
+        appendPod(bytes, FileMagic);
+        appendPod(bytes, FileVersion);
+        appendPod(bytes, static_cast<std::uint64_t>(m_entries.size()));
+
+        for (const auto& entry : m_entries) {
+            appendPod(bytes, entry.signature);
+            appendPod(bytes, entry.failures);
+            appendPod(bytes, static_cast<std::uint8_t>(entry.solved ? 1 : 0));
+            appendPod(bytes, entry.solvedDistance);
+        }
+
+        auto result = geode::utils::file::writeBinarySafe(
+            geode::Mod::get()->getPersistentDir() / "autogd-timing-v1.bin",
+            bytes
+        );
+        return result.isOk();
+    }
+
+    std::size_t patternCount() const { return m_entries.size(); }
+
+private:
+    static constexpr std::uint32_t FileMagic = 0x31544741; // AGT1
+    static constexpr std::uint32_t FileVersion = 1;
+
+    std::vector<TimingEntry> m_entries;
+
+    const TimingEntry* find(std::uint64_t signature) const {
+        auto it = std::find_if(
+            m_entries.begin(),
+            m_entries.end(),
+            [signature](const TimingEntry& entry) {
+                return entry.signature == signature;
+            }
+        );
+        return it == m_entries.end() ? nullptr : &*it;
+    }
+
+    TimingEntry* find(std::uint64_t signature) {
+        auto it = std::find_if(
+            m_entries.begin(),
+            m_entries.end(),
+            [signature](const TimingEntry& entry) {
+                return entry.signature == signature;
+            }
+        );
+        return it == m_entries.end() ? nullptr : &*it;
+    }
+
+    template <class T>
+    static void appendPod(geode::ByteVector& bytes, const T& value) {
+        const auto* begin = reinterpret_cast<const std::uint8_t*>(&value);
+        bytes.insert(bytes.end(), begin, begin + sizeof(T));
+    }
+
+    template <class T>
+    static bool readPod(
+        const geode::ByteVector& bytes,
+        std::size_t& cursor,
+        T& value
+    ) {
+        if (cursor > bytes.size() || sizeof(T) > bytes.size() - cursor) {
+            return false;
+        }
+        std::memcpy(&value, bytes.data() + cursor, sizeof(T));
+        cursor += sizeof(T);
+        return true;
     }
 };
 
