@@ -82,6 +82,7 @@ public:
             !CreatePipe(&parentOut, &childOut, &sa, 0)) {
             closeHandle(childIn); closeHandle(parentIn);
             closeHandle(parentOut); closeHandle(childOut);
+            m_failed = true;
             log::error("AutoGD PPO: could not create Python pipes");
             return false;
         }
@@ -447,19 +448,21 @@ private:
 
     void shutdown() {
         if (m_ready && m_stdin) {
+            // Keep the output pipe open until the worker has saved and exited;
+            // otherwise its final acknowledgement would hit a closed handle.
             const std::uint8_t type = MsgShutdown;
             (void)writeExact(m_stdin, &type, sizeof(type));
         }
-        closeHandle(m_stdin);
-        closeHandle(m_stdout);
         if (m_process) {
-            WaitForSingleObject(m_process, 2000);
-            if (WaitForSingleObject(m_process, 0) == WAIT_TIMEOUT) {
+            const auto wait = WaitForSingleObject(m_process, 5000);
+            if (wait == WAIT_TIMEOUT) {
                 TerminateProcess(m_process, 0);
                 WaitForSingleObject(m_process, 1000);
             }
-            closeHandle(m_process);
         }
+        closeHandle(m_stdin);
+        closeHandle(m_stdout);
+        closeHandle(m_process);
     }
 #else
     void shutdown() {}
