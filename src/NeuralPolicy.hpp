@@ -25,8 +25,8 @@ public:
     static constexpr std::size_t MemoryCapacity = 64;
 
     NeuralPolicy() {
-        // Inputs: nearest obstacle distance, next obstacle gap, grounded state,
-        // and normalized vertical velocity. This is currently a cube/spike model.
+        // Inputs: distance to next spike, gap to following spike,
+        // grounded flag, and normalized vertical velocity.
         m_w1[0] = {-4.5f, -0.15f, 0.0f, 0.0f};
         m_b1[0] = 2.0f;
 
@@ -58,16 +58,12 @@ public:
         return sigmoid(value);
     }
 
-    // Loads the neural weights and recent experience from Geode's per-mod
-    // save data. The same model is shared across levels and game sessions.
     bool load() {
         const auto saved = geode::Mod::get()->getSavedValue<std::vector<float>>(
             "learning-data-v2",
             std::vector<float>{}
         );
 
-        // Layout: version, pass count, death count, w1, b1, w2, b2,
-        // memory count, then (4 input features + desired output) per sample.
         constexpr std::size_t FixedSize =
             1 + 1 + 1 + (HiddenCount * InputCount) + HiddenCount +
             HiddenCount + 1 + 1;
@@ -113,12 +109,12 @@ public:
         if (cursor >= saved.size() || !std::isfinite(saved[cursor])) {
             return false;
         }
-        const float memoryCountValue = saved[cursor++];
-        if (memoryCountValue < 0.0f ||
-            memoryCountValue > static_cast<float>(MemoryCapacity)) {
+        const float countValue = saved[cursor++];
+        if (countValue < 0.0f || countValue > static_cast<float>(MemoryCapacity)) {
             return false;
         }
-        const auto memoryCount = static_cast<std::size_t>(memoryCountValue);
+
+        const auto memoryCount = static_cast<std::size_t>(countValue);
         if (saved.size() != FixedSize + memoryCount * (InputCount + 1)) {
             return false;
         }
@@ -144,8 +140,6 @@ public:
         return true;
     }
 
-    // target = whether the same action should be repeated.
-    // survived is separate for clear OK/FAIL statistics.
     void train(const State& state, float target, bool survived, float learningRate) {
         target = std::clamp(target, 0.0f, 1.0f);
 
@@ -160,15 +154,15 @@ public:
         }
 
         const float lr = std::clamp(learningRate, 0.0001f, 0.05f);
-
-        // Replay the most recent experiences after each new result. This lets
-        // lessons from one level influence similar obstacles on another level.
         const std::size_t replayCount = std::min<std::size_t>(m_memorySize, 4);
         for (std::size_t i = 0; i < replayCount; ++i) {
             const std::size_t index =
                 (m_memoryCursor + MemoryCapacity - 1 - i) % MemoryCapacity;
-            const float replayRate = (i == 0) ? lr : lr * 0.35f;
-            trainOne(m_memory[index].state, m_memory[index].target, replayRate);
+            trainOne(
+                m_memory[index].state,
+                m_memory[index].target,
+                i == 0 ? lr : lr * 0.35f
+            );
         }
 
         save();
@@ -188,7 +182,6 @@ public:
         for (float value : m_b1) data.push_back(value);
         for (float value : m_w2) data.push_back(value);
         data.push_back(m_b2);
-
         data.push_back(static_cast<float>(m_memorySize));
 
         const std::size_t oldest =

@@ -5,45 +5,12 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "developer": "AutoGD Project",
-  "description": "Adaptive Geometry Dash autopilot with persistent learning memory for supported cube obstacles.",
+  "description": "AutoGDLevels in Geometry Dash options with automatic cube control and persistent learning.",
   "tags": [
     "gameplay",
     "utility",
     "offline"
-  ],
-  "settings": {
-    "auto-play": {
-      "type": "bool",
-      "name": "Автопилот",
-      "description": "Включает автоматические прыжки. Сейчас поддерживаются только простые наземные препятствия в режиме куба.",
-      "default": false
-    },
-    "learn-from-attempts": {
-      "type": "bool",
-      "name": "Обучаться на попытках",
-      "description": "Запоминать, какие решения привели к смерти или безопасному прохождению. Опыт и веса сохраняются между запусками игры.",
-      "default": true
-    },
-    "show-status": {
-      "type": "bool",
-      "name": "Показывать статус AutoGD",
-      "description": "Показывает число удачных прохождений, смертей и сохранённых примеров обучения.",
-      "default": true
-    },
-    "trigger-distance": {
-      "type": "float",
-      "name": "Дистанция реакции",
-      "description": "Насколько заранее AutoGD анализирует ближайший шип. Большее значение — начинает анализ раньше. Начни со значения 105.",
-      "default": 105,
-      "min": 55,
-      "max": 180,
-      "control": {
-        "slider": true,
-        "slider-step": 5,
-        "input": true
-      }
-    }
-  }
+  ]
 }
