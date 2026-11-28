@@ -26,6 +26,7 @@ jobs:
           build-config: Release
           use-cpm-cache: true
           use-lto: true
+          configure-args: -DGDSOLVER_BUILD_DP=OFF
 
       - name: Upload the .geode package
         uses: actions/upload-artifact@v7
