@@ -19,6 +19,8 @@
 #include <Windows.h>
 #endif
 
+using namespace geode::prelude;
+
 namespace autogd {
 
 inline constexpr std::size_t ObservationObjectCount = 24;
@@ -86,8 +88,9 @@ public:
         SetHandleInformation(parentIn, HANDLE_FLAG_INHERIT, 0);
         SetHandleInformation(parentOut, HANDLE_FLAG_INHERIT, 0);
 
+        const auto errorLogWide = toWide(logPath.string());
         HANDLE errorLog = CreateFileW(
-            logPath.wstring().c_str(), FILE_APPEND_DATA,
+            errorLogWide.c_str(), FILE_APPEND_DATA,
             FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
             FILE_ATTRIBUTE_NORMAL, nullptr
         );
@@ -100,9 +103,9 @@ public:
         si.hStdError = errorLog != INVALID_HANDLE_VALUE ? errorLog : childOut;
 
         PROCESS_INFORMATION pi{};
-        const auto worker = workerPath.wstring();
-        const auto checkpoint = checkpointPath.wstring();
-        const auto cwd = resources.wstring();
+        const auto worker = toWide(workerPath.string());
+        const auto checkpoint = toWide(checkpointPath.string());
+        const auto cwd = toWide(resources.string());
 
         const std::array<std::wstring, 3> pythonLaunchers = {
             L"py.exe -3.13 -u",
@@ -349,6 +352,23 @@ private:
     std::uint64_t m_failures = 0;
 
 #if defined(_WIN32)
+    static std::wstring toWide(const std::string& utf8) {
+        if (utf8.empty()) return {};
+        const int length = MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+            static_cast<int>(utf8.size()), nullptr, 0
+        );
+        if (length <= 0) return {};
+        std::wstring wide(static_cast<std::size_t>(length), L'\\0');
+        if (MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+            static_cast<int>(utf8.size()), wide.data(), length
+        ) != length) {
+            return {};
+        }
+        return wide;
+    }
+
     static void closeHandle(HANDLE& h) {
         if (h && h != INVALID_HANDLE_VALUE) {
             CloseHandle(h);
