@@ -1,17 +1,24 @@
 #pragma once
 
 #include <Geode/loader/Mod.hpp>
+#include <Geode/utils/file.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 namespace autogd {
 
-using State = std::array<float, 4>;
+inline constexpr std::size_t ObservationObjectCount = 10;
+inline constexpr std::size_t FeaturesPerObject = 8;
+inline constexpr std::size_t GlobalFeatureCount = 16;
+
+using State = std::array<float, GlobalFeatureCount + ObservationObjectCount * FeaturesPerObject>;
 
 struct Experience {
     State state{};
@@ -20,196 +27,263 @@ struct Experience {
 
 class NeuralPolicy {
 public:
-    static constexpr std::size_t InputCount = 4;
-    static constexpr std::size_t HiddenCount = 6;
-    static constexpr std::size_t MemoryCapacity = 64;
+    static constexpr std::size_t InputCount = State{}.size();
+    static constexpr std::size_t HiddenCount = 32;
 
     NeuralPolicy() {
-        // Inputs: distance to next spike, gap to following spike,
-        // grounded flag, and normalized vertical velocity.
-        m_w1[0] = {-4.5f, -0.15f, 0.0f, 0.0f};
-        m_b1[0] = 2.0f;
-
-        m_w1[1] = {0.0f, 0.0f, 4.0f, 0.0f};
-        m_b1[1] = -2.0f;
-
-        m_w1[2] = {0.0f, -2.2f, 1.0f, 0.0f};
-        m_b1[2] = 0.7f;
-
-        m_w1[3] = {0.0f, 0.0f, 0.0f, 1.0f};
-        m_b1[3] = 0.0f;
-
-        m_w1[4] = {-1.0f, 0.8f, 0.5f, 0.0f};
-        m_b1[4] = 0.0f;
-
-        m_w1[5] = {0.0f, 0.0f, 1.0f, -0.25f};
-        m_b1[5] = 0.0f;
-
-        m_w2 = {2.15f, 2.25f, 0.25f, 0.0f, 0.1f, 0.0f};
-        m_b2 = -2.25f;
-    }
-
-    float predict(const State& state) const {
-        const auto hidden = forwardHidden(state);
-        float value = m_b2;
-        for (std::size_t i = 0; i < HiddenCount; ++i) {
-            value += m_w2[i] * hidden[i];
+        // Small deterministic weights keep the initial policy cautious.
+        std::uint64_t seed = 0x9E3779B97F4A7C15ull;
+        for (auto& row : m_w1) {
+            for (auto& weight : row) {
+                weight = randomSigned(seed) * 0.025f;
+            }
         }
-        return sigmoid(value);
+        for (auto& weight : m_w2) {
+            weight = randomSigned(seed) * 0.025f;
+        }
+        m_b2 = -0.35f;
     }
 
     bool load() {
-        const auto saved = geode::Mod::get()->getSavedValue<std::vector<float>>(
-            "learning-data-v2",
-            std::vector<float>{}
+        auto result = geode::utils::file::readBinary(
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v3.bin"
         );
-
-        constexpr std::size_t FixedSize =
-            1 + 1 + 1 + (HiddenCount * InputCount) + HiddenCount +
-            HiddenCount + 1 + 1;
-
-        if (saved.size() < FixedSize || saved[0] != 2.0f) {
+        if (!result) {
             return false;
         }
 
-        std::size_t cursor = 1;
-        const float successes = saved[cursor++];
-        const float failures = saved[cursor++];
-        if (!std::isfinite(successes) || !std::isfinite(failures) ||
-            successes < 0.0f || failures < 0.0f) {
+        const auto& bytes = result.unwrap();
+        std::size_t cursor = 0;
+        std::uint32_t magic = 0;
+        std::uint32_t version = 0;
+        std::uint32_t inputCount = 0;
+        std::uint32_t hiddenCount = 0;
+        std::uint64_t successes = 0;
+        std::uint64_t failures = 0;
+        std::uint64_t experienceCount = 0;
+
+        if (!readPod(bytes, cursor, magic) ||
+            !readPod(bytes, cursor, version) ||
+            !readPod(bytes, cursor, inputCount) ||
+            !readPod(bytes, cursor, hiddenCount) ||
+            !readPod(bytes, cursor, successes) ||
+            !readPod(bytes, cursor, failures) ||
+            !readPod(bytes, cursor, experienceCount)) {
+            return false;
+        }
+
+        if (magic != FileMagic || version != FileVersion ||
+            inputCount != InputCount || hiddenCount != HiddenCount) {
+            return false;
+        }
+
+        constexpr std::size_t WeightCount =
+            HiddenCount * InputCount + HiddenCount + HiddenCount + 1;
+        const std::size_t bytesPerExperience = sizeof(float) * (InputCount + 1);
+        if (experienceCount > (bytes.size() - cursor) / bytesPerExperience) {
+            return false;
+        }
+        const std::size_t expectedBytes =
+            cursor + WeightCount * sizeof(float) +
+            static_cast<std::size_t>(experienceCount) * bytesPerExperience;
+        if (expectedBytes != bytes.size()) {
             return false;
         }
 
         auto w1 = m_w1;
         auto b1 = m_b1;
         auto w2 = m_w2;
-        float b2 = m_b2;
-
-        const auto readFinite = [&saved, &cursor](float& value) {
-            if (cursor >= saved.size() || !std::isfinite(saved[cursor])) {
-                return false;
-            }
-            value = saved[cursor++];
-            return true;
-        };
+        float b2 = 0.0f;
 
         for (std::size_t h = 0; h < HiddenCount; ++h) {
             for (std::size_t i = 0; i < InputCount; ++i) {
-                if (!readFinite(w1[h][i])) return false;
+                if (!readFiniteFloat(bytes, cursor, w1[h][i])) return false;
             }
         }
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            if (!readFinite(b1[h])) return false;
+        for (auto& value : b1) {
+            if (!readFiniteFloat(bytes, cursor, value)) return false;
         }
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            if (!readFinite(w2[h])) return false;
+        for (auto& value : w2) {
+            if (!readFiniteFloat(bytes, cursor, value)) return false;
         }
-        if (!readFinite(b2)) return false;
+        if (!readFiniteFloat(bytes, cursor, b2)) return false;
 
-        if (cursor >= saved.size() || !std::isfinite(saved[cursor])) {
-            return false;
-        }
-        const float countValue = saved[cursor++];
-        if (countValue < 0.0f || countValue > static_cast<float>(MemoryCapacity)) {
-            return false;
-        }
-
-        const auto memoryCount = static_cast<std::size_t>(countValue);
-        if (saved.size() != FixedSize + memoryCount * (InputCount + 1)) {
-            return false;
-        }
-
-        std::array<Experience, MemoryCapacity> memory{};
-        for (std::size_t sample = 0; sample < memoryCount; ++sample) {
-            for (std::size_t feature = 0; feature < InputCount; ++feature) {
-                if (!readFinite(memory[sample].state[feature])) return false;
+        std::vector<Experience> experiences;
+        experiences.reserve(static_cast<std::size_t>(experienceCount));
+        for (std::uint64_t n = 0; n < experienceCount; ++n) {
+            Experience item;
+            for (auto& feature : item.state) {
+                if (!readFiniteFloat(bytes, cursor, feature)) return false;
             }
-            if (!readFinite(memory[sample].target)) return false;
-            memory[sample].target = std::clamp(memory[sample].target, 0.0f, 1.0f);
+            if (!readFiniteFloat(bytes, cursor, item.target)) return false;
+            item.target = std::clamp(item.target, 0.0f, 1.0f);
+            experiences.push_back(item);
         }
 
         m_w1 = w1;
         m_b1 = b1;
         m_w2 = w2;
         m_b2 = b2;
-        m_memory = memory;
-        m_memorySize = memoryCount;
-        m_memoryCursor = memoryCount % MemoryCapacity;
-        m_successes = static_cast<std::uint32_t>(std::min(successes, 1000000000.0f));
-        m_failures = static_cast<std::uint32_t>(std::min(failures, 1000000000.0f));
+        m_experiences = std::move(experiences);
+        m_successes = successes;
+        m_failures = failures;
+        m_dirty = false;
+        m_unsavedExamples = 0;
         return true;
     }
 
-    void train(const State& state, float target, bool survived, float learningRate) {
-        target = std::clamp(target, 0.0f, 1.0f);
-
-        m_memory[m_memoryCursor] = Experience{state, target};
-        m_memoryCursor = (m_memoryCursor + 1) % MemoryCapacity;
-        m_memorySize = std::min(m_memorySize + 1, MemoryCapacity);
-
-        if (survived) {
-            ++m_successes;
-        } else {
-            ++m_failures;
+    float predict(const State& state) const {
+        const auto hidden = forwardHidden(state);
+        float output = m_b2;
+        for (std::size_t h = 0; h < HiddenCount; ++h) {
+            output += m_w2[h] * hidden[h];
         }
-
-        const float lr = std::clamp(learningRate, 0.0001f, 0.05f);
-        const std::size_t replayCount = std::min<std::size_t>(m_memorySize, 4);
-        for (std::size_t i = 0; i < replayCount; ++i) {
-            const std::size_t index =
-                (m_memoryCursor + MemoryCapacity - 1 - i) % MemoryCapacity;
-            trainOne(
-                m_memory[index].state,
-                m_memory[index].target,
-                i == 0 ? lr : lr * 0.35f
-            );
-        }
-
-        save();
+        return sigmoid(output);
     }
 
-    void save() const {
-        std::vector<float> data;
-        data.reserve(41 + m_memorySize * (InputCount + 1));
+    // Every labelled example is retained in the persistent archive.
+    // The small replay batch is only a compute budget; it never discards data.
+    void learn(const State& state, float target, float learningRate = 0.0045f) {
+        target = std::clamp(target, 0.0f, 1.0f);
+        m_experiences.push_back(Experience{state, target});
 
-        data.push_back(2.0f);
-        data.push_back(static_cast<float>(m_successes));
-        data.push_back(static_cast<float>(m_failures));
+        const auto newest = m_experiences.size() - 1;
+        const float lr = std::clamp(learningRate, 0.0001f, 0.02f);
+        trainOne(m_experiences[newest], lr);
+
+        const std::size_t replayCount = std::min<std::size_t>(12, m_experiences.size() - 1);
+        for (std::size_t i = 0; i < replayCount; ++i) {
+            const auto index = static_cast<std::size_t>(nextRandom() % m_experiences.size());
+            if (index == newest) continue;
+            trainOne(m_experiences[index], lr * 0.35f);
+        }
+
+        m_dirty = true;
+        ++m_unsavedExamples;
+    }
+
+    void recordOutcome(bool survived) {
+        if (survived) ++m_successes;
+        else ++m_failures;
+        m_dirty = true;
+    }
+
+    bool save() {
+        if (!m_dirty) return true;
+
+        geode::ByteVector bytes;
+        constexpr std::size_t FixedFloats =
+            HiddenCount * InputCount + HiddenCount + HiddenCount + 1;
+        const std::size_t bytesPerExperience = sizeof(float) * (InputCount + 1);
+        if (m_experiences.size() >
+            (std::numeric_limits<std::size_t>::max() - 64 - FixedFloats * sizeof(float)) /
+                bytesPerExperience) {
+            return false;
+        }
+
+        bytes.reserve(
+            64 + FixedFloats * sizeof(float) +
+            m_experiences.size() * bytesPerExperience
+        );
+
+        appendPod(bytes, FileMagic);
+        appendPod(bytes, FileVersion);
+        appendPod(bytes, static_cast<std::uint32_t>(InputCount));
+        appendPod(bytes, static_cast<std::uint32_t>(HiddenCount));
+        appendPod(bytes, m_successes);
+        appendPod(bytes, m_failures);
+        appendPod(bytes, static_cast<std::uint64_t>(m_experiences.size()));
 
         for (const auto& row : m_w1) {
-            for (float value : row) data.push_back(value);
+            for (float value : row) appendPod(bytes, value);
         }
-        for (float value : m_b1) data.push_back(value);
-        for (float value : m_w2) data.push_back(value);
-        data.push_back(m_b2);
-        data.push_back(static_cast<float>(m_memorySize));
+        for (float value : m_b1) appendPod(bytes, value);
+        for (float value : m_w2) appendPod(bytes, value);
+        appendPod(bytes, m_b2);
 
-        const std::size_t oldest =
-            (m_memoryCursor + MemoryCapacity - m_memorySize) % MemoryCapacity;
-        for (std::size_t i = 0; i < m_memorySize; ++i) {
-            const auto& sample = m_memory[(oldest + i) % MemoryCapacity];
-            for (float feature : sample.state) data.push_back(feature);
-            data.push_back(sample.target);
+        for (const auto& item : m_experiences) {
+            for (float value : item.state) appendPod(bytes, value);
+            appendPod(bytes, item.target);
         }
 
-        geode::Mod::get()->setSavedValue("learning-data-v2", data);
+        auto writeResult = geode::utils::file::writeBinarySafe(
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v3.bin",
+            bytes
+        );
+        if (!writeResult) {
+            return false;
+        }
+
+        m_dirty = false;
+        m_unsavedExamples = 0;
+        return true;
     }
 
-    std::uint32_t successCount() const { return m_successes; }
-    std::uint32_t failureCount() const { return m_failures; }
-    std::size_t sampleCount() const { return m_memorySize; }
+    std::uint64_t successCount() const { return m_successes; }
+    std::uint64_t failureCount() const { return m_failures; }
+    std::size_t sampleCount() const { return m_experiences.size(); }
+    std::size_t unsavedCount() const { return m_unsavedExamples; }
+    bool ready() const { return m_experiences.size() >= 16; }
 
 private:
+    static constexpr std::uint32_t FileMagic = 0x33444741; // AGD3
+    static constexpr std::uint32_t FileVersion = 3;
+
     std::array<std::array<float, InputCount>, HiddenCount> m_w1{};
     std::array<float, HiddenCount> m_b1{};
     std::array<float, HiddenCount> m_w2{};
     float m_b2 = 0.0f;
 
-    std::array<Experience, MemoryCapacity> m_memory{};
-    std::size_t m_memorySize = 0;
-    std::size_t m_memoryCursor = 0;
-    std::uint32_t m_successes = 0;
-    std::uint32_t m_failures = 0;
+    std::vector<Experience> m_experiences;
+    std::uint64_t m_successes = 0;
+    std::uint64_t m_failures = 0;
+    std::uint64_t m_rng = 0xD1B54A32D192ED03ull;
+    std::size_t m_unsavedExamples = 0;
+    bool m_dirty = false;
+
+    template <class T>
+    static void appendPod(geode::ByteVector& bytes, const T& value) {
+        const auto* begin = reinterpret_cast<const std::uint8_t*>(&value);
+        bytes.insert(bytes.end(), begin, begin + sizeof(T));
+    }
+
+    template <class T>
+    static bool readPod(
+        const geode::ByteVector& bytes,
+        std::size_t& cursor,
+        T& value
+    ) {
+        if (cursor > bytes.size() || sizeof(T) > bytes.size() - cursor) {
+            return false;
+        }
+        std::memcpy(&value, bytes.data() + cursor, sizeof(T));
+        cursor += sizeof(T);
+        return true;
+    }
+
+    static bool readFiniteFloat(
+        const geode::ByteVector& bytes,
+        std::size_t& cursor,
+        float& value
+    ) {
+        return readPod(bytes, cursor, value) && std::isfinite(value);
+    }
+
+    static float randomSigned(std::uint64_t& seed) {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        const auto value = seed * 0x2545F4914F6CDD1Dull;
+        const auto mantissa = static_cast<std::uint32_t>(value >> 40);
+        return (static_cast<float>(mantissa) / 8388607.5f) - 1.0f;
+    }
+
+    std::uint64_t nextRandom() {
+        m_rng ^= m_rng >> 12;
+        m_rng ^= m_rng << 25;
+        m_rng ^= m_rng >> 27;
+        return m_rng * 0x2545F4914F6CDD1Dull;
+    }
 
     static float sigmoid(float value) {
         value = std::clamp(value, -16.0f, 16.0f);
@@ -228,25 +302,30 @@ private:
         return hidden;
     }
 
-    void trainOne(const State& state, float target, float learningRate) {
-        const float lr = std::clamp(learningRate, 0.0001f, 0.05f);
-        const auto hidden = forwardHidden(state);
-        const float output = predict(state);
-        const float outputDelta = output - std::clamp(target, 0.0f, 1.0f);
+    void trainOne(const Experience& item, float learningRate) {
+        const auto hidden = forwardHidden(item.state);
+        float outputRaw = m_b2;
+        for (std::size_t h = 0; h < HiddenCount; ++h) {
+            outputRaw += m_w2[h] * hidden[h];
+        }
+
+        const float output = sigmoid(outputRaw);
+        const float outputDelta = output - item.target;
         const auto oldOutputWeights = m_w2;
 
         for (std::size_t h = 0; h < HiddenCount; ++h) {
-            m_w2[h] -= lr * outputDelta * hidden[h];
+            m_w2[h] -= learningRate * outputDelta * hidden[h];
         }
-        m_b2 -= lr * outputDelta;
+        m_b2 -= learningRate * outputDelta;
 
         for (std::size_t h = 0; h < HiddenCount; ++h) {
             const float hiddenDelta =
-                outputDelta * oldOutputWeights[h] * (1.0f - hidden[h] * hidden[h]);
+                outputDelta * oldOutputWeights[h] *
+                (1.0f - hidden[h] * hidden[h]);
             for (std::size_t i = 0; i < InputCount; ++i) {
-                m_w1[h][i] -= lr * hiddenDelta * state[i];
+                m_w1[h][i] -= learningRate * hiddenDelta * item.state[i];
             }
-            m_b1[h] -= lr * hiddenDelta;
+            m_b1[h] -= learningRate * hiddenDelta;
         }
     }
 };
