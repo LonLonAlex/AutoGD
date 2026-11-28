@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "developer": "AutoGD Project",
-  "description": "AutoGDLevels with English UI, level scanning and persistent adaptive timing.",
+  "description": "Level-map lookahead, persistent action memory and learned press timing.",
   "tags": [
     "gameplay",
     "utility",
