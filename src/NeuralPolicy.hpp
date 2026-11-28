@@ -419,14 +419,19 @@ public:
             entry = &m_entries.back();
         }
 
-        if (entry->solved) return;
-
         if (survived) {
             entry->solved = true;
             // -1 means the obstacle was passed without jumping.
             entry->solvedDistance = actualJumpDistance;
-        } else if (entry->failures < std::numeric_limits<std::uint32_t>::max()) {
-            ++entry->failures;
+        } else {
+            // A previously learned timing can fail in another section with
+            // different context. Re-open the search instead of treating a
+            // past success as permanently correct.
+            entry->solved = false;
+            entry->solvedDistance = -1.0f;
+            if (entry->failures < std::numeric_limits<std::uint32_t>::max()) {
+                ++entry->failures;
+            }
         }
 
         if (!save()) {
