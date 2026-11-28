@@ -27,7 +27,7 @@ struct Experience {
 
 class NeuralPolicy {
 public:
-    static constexpr std::size_t InputCount = State{}.size();
+    static constexpr std::size_t InputCount = GlobalFeatureCount + ObservationObjectCount * FeaturesPerObject;
     static constexpr std::size_t HiddenCount = 32;
 
     NeuralPolicy() {
