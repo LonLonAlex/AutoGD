@@ -235,13 +235,17 @@ class Trainer:
         os.replace(tmp, self.path)
 
     def flush(self):
-        # A manual reset saves the unfinished attempt's observations as
-        # nonterminal transitions; it does not invent a death reward.
-        for sample in self.active:
-            if self.buffer.full:
-                self.update_buffer(sample[3])
-            self.append(sample, ALIVE_REWARD, False)
-        self.active.clear()
+        # A manual reset truncates the current attempt: end the final stored
+        # transition without applying a death penalty or linking the next run
+        # to this one in GAE.
+        samples, self.active = self.active, []
+        for index, sample in enumerate(samples):
+            last = index + 1 == len(samples)
+            self.append(sample, ALIVE_REWARD, last)
+            if self.buffer.full and not last:
+                self.update_buffer(samples[index + 1][3])
+            elif self.buffer.full and last:
+                self.update_buffer(0.0)
         self.save_checkpoint()
 
 
