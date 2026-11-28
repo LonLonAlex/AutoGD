@@ -417,6 +417,12 @@ struct TimingEntry {
     std::uint32_t failures = 0;
     bool solved = false;
     float solvedDistance = -1.0f;
+    std::uint8_t solvedHoldFrames = 1;
+};
+
+struct ActionSuggestion {
+    float distance = 68.0f;
+    int holdFrames = 1;
 };
 
 // A per-obstacle timing search. When the same pattern kills the player,
@@ -426,7 +432,7 @@ class TimingOptimizer {
 public:
     bool load() {
         auto result = geode::utils::file::readBinary(
-            geode::Mod::get()->getPersistentDir() / "autogd-timing-v1.bin"
+            geode::Mod::get()->getPersistentDir() / "autogd-timing-v2.bin"
         );
         if (!result) return false;
 
@@ -445,7 +451,7 @@ public:
 
         constexpr std::size_t EntryBytes =
             sizeof(std::uint64_t) + sizeof(std::uint32_t) +
-            sizeof(std::uint8_t) + sizeof(float);
+            sizeof(std::uint8_t) + sizeof(float) + sizeof(std::uint8_t);
         if (count > (bytes.size() - cursor) / EntryBytes ||
             cursor + static_cast<std::size_t>(count) * EntryBytes != bytes.size()) {
             return false;
@@ -459,10 +465,12 @@ public:
             if (!readPod(bytes, cursor, entry.signature) ||
                 !readPod(bytes, cursor, entry.failures) ||
                 !readPod(bytes, cursor, solved) ||
-                !readPod(bytes, cursor, entry.solvedDistance)) {
+                !readPod(bytes, cursor, entry.solvedDistance) ||
+                !readPod(bytes, cursor, entry.solvedHoldFrames)) {
                 return false;
             }
-            if (solved > 1 || !std::isfinite(entry.solvedDistance)) return false;
+            if (solved > 1 || !std::isfinite(entry.solvedDistance) ||
+                entry.solvedHoldFrames == 0 || entry.solvedHoldFrames > 30) return false;
             entry.solved = solved != 0;
             loaded.push_back(entry);
         }
@@ -471,25 +479,49 @@ public:
         return true;
     }
 
-    float suggestedDistance(std::uint64_t signature, float fallback) const {
+    ActionSuggestion suggestedAction(std::uint64_t signature, float fallback) const {
         const auto* entry = find(signature);
-        if (!entry) return fallback;
-        if (entry->solved) return entry->solvedDistance;
+        if (!entry) return {fallback, 1};
+        if (entry->solved) {
+            return {entry->solvedDistance, static_cast<int>(entry->solvedHoldFrames)};
+        }
 
-        static constexpr std::array<float, 16> Trials = {
-            68.0f, 84.0f, 52.0f, 100.0f,
-            36.0f, 116.0f, 24.0f, 132.0f,
-            148.0f, 164.0f, 180.0f, 196.0f,
-            212.0f, 228.0f, 244.0f, 260.0f
-        };
+        // Failed attempts are not replayed with the same button schedule.
+        // The sweep explores both timing and press length; robot jumps use
+        // the hold component while cube jumps stay as one-tick taps.
+        static constexpr std::array<ActionSuggestion, 24> Trials = {{
+            {68.0f, 1}, {84.0f, 1}, {52.0f, 1}, {100.0f, 1},
+            {36.0f, 1}, {116.0f, 1}, {132.0f, 1}, {148.0f, 1},
+            {68.0f, 2}, {84.0f, 2}, {52.0f, 2}, {100.0f, 2},
+            {36.0f, 2}, {116.0f, 2}, {132.0f, 2}, {148.0f, 2},
+            {68.0f, 3}, {84.0f, 3}, {52.0f, 3}, {100.0f, 3},
+            {36.0f, 3}, {116.0f, 3}, {132.0f, 3}, {148.0f, 3}
+        }};
 
         if (entry->failures < Trials.size()) {
             return Trials[entry->failures];
         }
-        return 260.0f + static_cast<float>(entry->failures - Trials.size() + 1) * 16.0f;
+        const auto extra = entry->failures - static_cast<std::uint32_t>(Trials.size());
+        return {
+            40.0f + static_cast<float>(extra % 16) * 16.0f,
+            1 + static_cast<int>((extra / 16) % 8)
+        };
     }
 
-    void record(std::uint64_t signature, bool survived, float actualJumpDistance) {
+    float suggestedDistance(std::uint64_t signature, float fallback) const {
+        return suggestedAction(signature, fallback).distance;
+    }
+
+    int suggestedHoldFrames(std::uint64_t signature, float fallback) const {
+        return suggestedAction(signature, fallback).holdFrames;
+    }
+
+    void record(
+        std::uint64_t signature,
+        bool survived,
+        float actualJumpDistance,
+        int actualHoldFrames
+    ) {
         auto* entry = find(signature);
         if (!entry) {
             m_entries.push_back(TimingEntry{signature});
@@ -500,6 +532,9 @@ public:
             entry->solved = true;
             // -1 means the obstacle was passed without jumping.
             entry->solvedDistance = actualJumpDistance;
+            entry->solvedHoldFrames = static_cast<std::uint8_t>(
+                std::clamp(actualHoldFrames, 1, 30)
+            );
         } else {
             // A previously learned timing can fail in another section with
             // different context. Re-open the search instead of treating a
@@ -520,7 +555,7 @@ public:
         geode::ByteVector bytes;
         constexpr std::size_t EntryBytes =
             sizeof(std::uint64_t) + sizeof(std::uint32_t) +
-            sizeof(std::uint8_t) + sizeof(float);
+            sizeof(std::uint8_t) + sizeof(float) + sizeof(std::uint8_t);
         bytes.reserve(16 + m_entries.size() * EntryBytes);
 
         appendPod(bytes, FileMagic);
@@ -532,10 +567,11 @@ public:
             appendPod(bytes, entry.failures);
             appendPod(bytes, static_cast<std::uint8_t>(entry.solved ? 1 : 0));
             appendPod(bytes, entry.solvedDistance);
+            appendPod(bytes, entry.solvedHoldFrames);
         }
 
         auto result = geode::utils::file::writeBinarySafe(
-            geode::Mod::get()->getPersistentDir() / "autogd-timing-v1.bin",
+            geode::Mod::get()->getPersistentDir() / "autogd-timing-v2.bin",
             bytes
         );
         return result.isOk();
@@ -544,8 +580,8 @@ public:
     std::size_t patternCount() const { return m_entries.size(); }
 
 private:
-    static constexpr std::uint32_t FileMagic = 0x31544741; // AGT1
-    static constexpr std::uint32_t FileVersion = 1;
+    static constexpr std::uint32_t FileMagic = 0x32544741; // AGT2
+    static constexpr std::uint32_t FileVersion = 2;
 
     std::vector<TimingEntry> m_entries;
 
