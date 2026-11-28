@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "developer": "AutoGD Project",
-  "description": "AutoGDLevels in Geometry Dash options with automatic cube control and persistent learning.",
+  "description": "AutoGDLevels with gameplay-object perception and persistent neural learning.",
   "tags": [
     "gameplay",
     "utility",
