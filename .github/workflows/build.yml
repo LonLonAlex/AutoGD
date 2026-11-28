@@ -23,6 +23,7 @@ jobs:
         with:
           sdk: given
           target: Win64
+          bindings-ref: d14587bf6c08b9114b5605ec6a3c42cc16b02de6
           build-config: Release
           use-cpm-cache: true
           use-lto: true
