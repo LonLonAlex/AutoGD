@@ -554,6 +554,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         float targetJumpDistance = 68.0f;
         float targetRightX = 0.0f;
         int targetHoldFrames = 1;
+        bool targetUseNeuralNudge = false;
+        bool targetExploring = false;
         int observationCooldown = 0;
         int statusCounter = 0;
         bool hasJumpedForTarget = false;
@@ -612,10 +614,13 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             );
             const auto planned = autogd::g_timing.suggestedAction(
                 fields->targetSignature,
-                autogd::FallbackJumpDistance
+                autogd::FallbackJumpDistance,
+                m_player1->m_isRobot
             );
             fields->targetJumpDistance = planned.distance;
             fields->targetHoldFrames = m_player1->m_isRobot ? planned.holdFrames : 1;
+            fields->targetUseNeuralNudge = planned.useNeuralNudge;
+            fields->targetExploring = planned.exploring;
             fields->targetRightX = nearest->getObjectRect().getMaxX();
             fields->observationCooldown = 0;
             fields->hasJumpedForTarget = false;
@@ -667,16 +672,18 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // A repeated failure on the same obstacle pattern changes the selected
         // timing on the next attempt (earlier/later sweep). The neural network
         // can nudge this per-pattern distance after it has enough experience.
-        const float neuralNudge = autogd::g_policy.ready()
-            ? std::clamp((probability - 0.5f) * 100.0f, -36.0f, 36.0f)
-            : 0.0f;
+        const float neuralNudge =
+            autogd::g_policy.ready() && fields->targetUseNeuralNudge
+                ? std::clamp((probability - 0.5f) * 100.0f, -36.0f, 36.0f)
+                : 0.0f;
         const float decisionDistance = std::clamp(
             fields->targetJumpDistance + neuralNudge,
             8.0f,
             320.0f
         );
 
-        if (m_player1->m_isRobot && autogd::g_policy.ready()) {
+        if (m_player1->m_isRobot && autogd::g_policy.ready() &&
+            fields->targetUseNeuralNudge) {
             const int learnedHoldAdjustment = probability > 0.68f ? 1 :
                 (probability < 0.32f ? -1 : 0);
             fields->targetHoldFrames = std::clamp(
@@ -724,10 +731,13 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 );
                 const auto planned = autogd::g_timing.suggestedAction(
                     fields->targetSignature,
-                    autogd::FallbackJumpDistance
+                    autogd::FallbackJumpDistance,
+                    m_player1->m_isRobot
                 );
                 fields->targetJumpDistance = planned.distance;
                 fields->targetHoldFrames = m_player1->m_isRobot ? planned.holdFrames : 1;
+                fields->targetUseNeuralNudge = planned.useNeuralNudge;
+                fields->targetExploring = planned.exploring;
                 fields->targetRightX = object->getObjectRect().getMaxX();
                 fields->waitStates.clear();
                 fields->hasJumpState = false;
@@ -865,6 +875,8 @@ private:
         fields->targetJumpDistance = autogd::FallbackJumpDistance;
         fields->targetRightX = 0.0f;
         fields->targetHoldFrames = 1;
+        fields->targetUseNeuralNudge = false;
+        fields->targetExploring = false;
         fields->observationCooldown = 0;
         fields->hasJumpedForTarget = false;
         fields->hasJumpState = false;
