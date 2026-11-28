@@ -17,6 +17,14 @@ jobs:
       - name: Checkout AutoGD source
         uses: actions/checkout@v4
 
+      - name: Validate bundled GeoDashML Python sources
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Check Python syntax
+        run: python -m py_compile resources/python/autogd_worker.py resources/python/gdrl/policy.py resources/python/gdrl/ppo.py
+
       - name: Build with the official Geode build action
         id: build
         uses: geode-sdk/build-geode-mod@main
