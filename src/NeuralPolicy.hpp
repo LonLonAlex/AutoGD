@@ -222,6 +222,7 @@ public:
         m_historyHead = (m_historyHead + 1) % ActionHistoryCount;
         m_historyCount = std::min<std::size_t>(m_historyCount + 1, ActionHistoryCount);
         m_dirty = true;
+        ++m_unsavedExamples;
     }
 
     void recordOutcome(bool survived) {
@@ -281,7 +282,7 @@ public:
         }
 
         auto writeResult = geode::utils::file::writeBinarySafe(
-            geode::Mod::get()->getPersistentDir() / "autogd-brain-v4.bin",
+            geode::Mod::get()->getPersistentDir() / "autogd-brain-v5.bin",
             bytes
         );
         if (!writeResult) {
