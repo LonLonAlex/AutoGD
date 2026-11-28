@@ -1,42 +1,30 @@
-# AutoGD 0.4.0
+# AutoGD 0.5.0 — predictive solver
 
-Geode mod for Geometry Dash Steam 2.2091 / Geode 6.0.0 / Windows x64.
+**AutoGD больше не использует слабый нейросетевой автокликер как основной проходчик.** Вместо него подключён исходный код предиктивного решателя Geometry Dash из открытого проекта [gdsolver](https://github.com/gdsolver/gdsolver), лицензия MIT. Чужой готовый geode-файл не устанавливается и не нужен.
 
-## AutoGDLevels
+## Как работает новый проходчик
 
-Open the Geometry Dash main menu, select **Settings**, then press **AutoGDLevels**.
+1. Читает уже загруженную Geometry Dash карту: объекты, геометрию, группы и триггеры.
+2. Строит достижимые состояния игрока на физических тиках 240 Гц.
+3. Ищет последовательность нажатий и отпусканий, которая не приводит к смерти.
+4. Проигрывает найденный план через настоящий движок Geometry Dash.
+5. Если физическая модель ошиблась и игрок погиб, берёт реальное состояние незадолго до смерти и пересчитывает оставшийся участок.
+6. Повторяет поиск и проверку, пока не найдёт подтверждённое прохождение или не упрётся в неподдерживаемую механику.
 
-The panel has three controls:
-- **Autopilot** — automatic actions in supported classic cube and robot sections.
-- **Learn from attempts** — saves neural examples and section-specific action outcomes.
-- **Show in-game stats** — displays the current neural score and saved experience count.
+Это не просто обучение на счётчике смертей: алгоритм проверяет будущее до того, как отдаёт план в игру.
 
-All visible UI text is English-only to stay compatible with the standard Geometry Dash BMFont glyphs.
+## Использование
 
-## Level-map perception and forward context
+Открой уровень и нажми **Play**. В меню AutoGD выбери **Solve**. После успешного поиска AutoGD воспроизведёт подтверждённый план.
 
-AutoGD uses the gameplay-object array that Geometry Dash has already decoded and created from the selected level data. It does not infer collisions from screenshots. It does not currently open or decompress the raw save file on its own.
+## Совместимость и ограничения
 
-At the start of a run it fingerprints the loaded gameplay map. For each decision it observes up to 24 relevant upcoming objects within 1800 world units, including object ID/category, world position, relative distance, vertical offset, collider width/height and rotation. Recognized objects include hazards, solids, slopes, pads, rings and portals.
+Целевая версия — Geometry Dash Steam 2.2091 и Geode 6.0.0 на Windows x64. Решатель использует механику upstream-проекта и предупреждает об объектах/механиках, которые не умеет моделировать. Platformer не поддерживается.
 
-The persistent timing key combines the full map fingerprint, exact target position/type/geometry, player mode/speed/gravity state and the next sequence of up to 16 relevant objects. Similar spikes in different places or on different levels therefore no longer share one generic timing entry.
+## Безопасность
 
-## Temporal memory and learning
+Во время автоматического прохождения блокируются достижения, статистика, монеты и рекорды уровня; запись помечается как ввод бота. Обычная ручная игра с неактивным решателем не блокируется.
 
-The network has 336 inputs and 48 hidden units. Its input includes the last eight actions (distance, press length, whether a button was pressed and the outcome) as a short working context. This eight-action context is not a limit on the saved experience archive.
+## Лицензия
 
-All collected training examples remain in a dynamically sized archive saved to `autogd-brain-v5.bin`. The section-specific action archive is saved separately to `autogd-timing-v2.bin`. The new format migrates the old v4 neural weights and stored examples into v5 instead of discarding them.
-
-A failed action is no longer labelled as a successful jump. Failed schedules increment the section's trial index and the next attempt changes timing/press duration. Successful schedules are saved and reused when the same level section is encountered again.
-
-## Button planning and limitations
-
-- **Cube:** one-tick jump taps.
-- **Robot:** the saved section plan and neural output can change jump trigger distance and button hold length.
-- **Ship, wave, UFO, ball, spider, swing and platformer:** not yet autonomously controlled. They need mode-specific trajectory simulation and continuous press/release planning.
-
-This version has longer-range geometry awareness and persistent temporal context, but it is not yet a full physics-predictive level solver. Hard demons such as Bloodbath are not guaranteed.
-
-## Build
-
-GitHub Actions builds the Windows x64 `.geode` package after each push to `main`. Download the **AutoGD-Windows-x64** artifact from the Actions page after a successful run.
+Исходный код gdsolver использован по MIT. Полный текст уведомления и разрешения находится в файле LICENSE-gdsolver. Версия исходников закреплена в CMakeLists.txt и загружается на этапе сборки. Готовый чужой мод не используется.
