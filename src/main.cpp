@@ -18,6 +18,7 @@ using namespace geode::prelude;
 namespace autogd {
 
 NeuralPolicy g_policy;
+TimingOptimizer g_timing;
 bool g_policyLoaded = false;
 
 constexpr float DetectionDistance = 360.0f;
@@ -31,7 +32,9 @@ void ensurePolicyLoaded() {
     if (g_policyLoaded) return;
 
     const bool restored = g_policy.load();
+    const bool timingRestored = g_timing.load();
     g_policyLoaded = true;
+    log::info("AutoGD: timing calibration {} ({} patterns)", timingRestored ? "restored" : "new", g_timing.patternCount());
     log::info(
         "AutoGD: {} persistent brain ({} examples, {} passed, {} deaths)",
         restored ? "restored" : "new",
@@ -230,6 +233,52 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
     return state;
 }
 
+std::uint64_t patternSignature(
+    GameObject* target,
+    PlayerObject* player,
+    CCArray* objects
+) {
+    // Hash only obstacle shape and the spacing to following hazards. Do not
+    // include player-to-obstacle distance, which changes while approaching.
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto mix = [&hash](std::uint64_t value) {
+        for (int i = 0; i < 8; ++i) {
+            hash ^= static_cast<std::uint8_t>(value & 0xffu);
+            hash *= 1099511628211ull;
+            value >>= 8;
+        }
+    };
+
+    if (!target || !player) return 0;
+
+    const auto targetRect = target->getObjectRect();
+    mix(static_cast<std::uint64_t>(std::max(target->m_objectID, 0)));
+    mix(static_cast<std::uint64_t>(std::lround(std::abs(targetRect.size.width) / 8.0f)));
+    mix(static_cast<std::uint64_t>(std::lround(std::abs(targetRect.size.height) / 8.0f)));
+    mix(static_cast<std::uint64_t>(std::lround(target->getRotation() / 5.0f)));
+    mix(player->m_isUpsideDown ? 1u : 0u);
+    mix(static_cast<std::uint64_t>(std::lround(player->m_playerSpeed * 10.0f)));
+
+    std::vector<float> gaps;
+    if (objects) {
+        for (unsigned int i = 0; i < objects->count(); ++i) {
+            auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
+            if (!object || object->m_uniqueID == target->m_uniqueID ||
+                !isHazard(object->m_objectType)) continue;
+            const auto rect = object->getObjectRect();
+            const float gap = rect.getMinX() - targetRect.getMaxX();
+            if (gap > 0.0f && gap < 500.0f) gaps.push_back(gap);
+        }
+    }
+
+    std::sort(gaps.begin(), gaps.end());
+    mix(static_cast<std::uint64_t>(gaps.size()));
+    for (std::size_t i = 0; i < std::min<std::size_t>(gaps.size(), 3); ++i) {
+        mix(static_cast<std::uint64_t>(std::lround(gaps[i] / 12.0f)));
+    }
+    return hash;
+}
+
 GameObject* findNearestHazard(
     PlayerObject* player,
     CCArray* objects,
@@ -296,16 +345,16 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "Нейросеть анализирует объекты впереди игрока",
+            "AI scans upcoming level objects",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
         description->setPosition({175.0f, 184.0f});
         m_mainLayer->addChild(description);
 
-        this->addToggle("Автопилот", "auto-play", true, 145.0f);
-        this->addToggle("Обучение на попытках", "learn-from-attempts", true, 108.0f);
-        this->addToggle("Статистика в игре", "show-status", true, 71.0f);
+        this->addToggle("Autopilot", "auto-play", true, 145.0f);
+        this->addToggle("Learn from attempts", "learn-from-attempts", true, 108.0f);
+        this->addToggle("Show in-game stats", "show-status", true, 71.0f);
 
         m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_statsLabel->setScale(0.55f);
@@ -330,7 +379,7 @@ protected:
         if (!m_statsLabel) return;
 
         m_statsLabel->setString(fmt::format(
-            "Проходы: {}   Смерти: {}   Опыт: {}",
+            "Cleared: {}   Failed: {}   Samples: {}",
             autogd::g_policy.successCount(),
             autogd::g_policy.failureCount(),
             autogd::g_policy.sampleCount()
@@ -377,11 +426,11 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
             return;
         }
 
-        if (optionsMenu->getChildByID("autogd-levels-button")) return;
+        if (m_mainLayer->getChildByID("autogd-levels-menu")) return;
 
         auto* sprite = ButtonSprite::create(
             "AutoGDLevels",
-            105,
+            145,
             true,
             "goldFont.fnt",
             "GJ_button_01.png",
@@ -395,14 +444,21 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
             this,
             menu_selector(AutoGDOptionsLayer::onAutoGDLevels)
         );
+        if (!button) return;
         button->setID("autogd-levels-button");
+        button->setPosition(CCPointZero);
 
-        auto* anchor = optionsMenu->getChildByType<CCMenuItemSpriteExtra>(2);
-        if (anchor) optionsMenu->insertAfter(button, anchor);
-        else optionsMenu->addChild(button);
+        auto* autoGDMenu = CCMenu::create();
+        if (!autoGDMenu) return;
+        autoGDMenu->setID("autogd-levels-menu");
+        autoGDMenu->addChild(button);
 
-        optionsMenu->updateLayout();
-        log::info("AutoGDLevels: button added to the Geometry Dash Options menu");
+        // A separate centered row below the original buttons. The vanilla
+        // options row is never modified, so the new button cannot cover it.
+        const auto winSize = CCDirector::sharedDirector()->getWinSize();
+        autoGDMenu->setPosition({winSize.width * 0.5f, winSize.height * 0.5f - 42.0f});
+        m_mainLayer->addChild(autoGDMenu, 100);
+        log::info("AutoGDLevels: added in a separate row below vanilla options");
     }
 
     void onAutoGDLevels(CCObject*) {
@@ -415,6 +471,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         Ref<CCLabelBMFont> status;
         bool releaseNextFrame = false;
         int targetObjectId = -1;
+        std::uint64_t targetSignature = 0;
+        float targetJumpDistance = 68.0f;
         float targetRightX = 0.0f;
         int observationCooldown = 0;
         int statusCounter = 0;
@@ -465,6 +523,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         if (fields->targetObjectId < 0) {
             fields->targetObjectId = nearest->m_uniqueID;
+            fields->targetSignature = autogd::patternSignature(nearest, m_player1, m_objects);
+            fields->targetJumpDistance = autogd::g_timing.suggestedDistance(fields->targetSignature, autogd::FallbackJumpDistance);
             fields->targetRightX = nearest->getObjectRect().getMaxX();
             fields->observationCooldown = 0;
             fields->hasJumpedForTarget = false;
@@ -510,14 +570,21 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // gathers the first examples. After warm-up, the learned network can
         // request an earlier jump; the close-range fallback prevents a blank
         // or poorly trained model from suppressing every action.
-        const bool learnedDecision =
-            autogd::g_policy.ready() &&
-            probability >= autogd::NeuralJumpThreshold;
-        const bool safeStartupFallback =
-            nearestDistance <= autogd::FallbackJumpDistance;
-        const bool shouldJump = learnedDecision || safeStartupFallback;
+        if (fields->targetJumpDistance < 0.0f) return;
 
-        if (!shouldJump) return;
+        // A repeated failure on the same obstacle pattern changes the selected
+        // timing on the next attempt (earlier/later sweep). The neural network
+        // can nudge this per-pattern distance after it has enough experience.
+        const float neuralNudge = autogd::g_policy.ready()
+            ? std::clamp((probability - 0.5f) * 24.0f, -8.0f, 12.0f)
+            : 0.0f;
+        const float decisionDistance = std::clamp(
+            fields->targetJumpDistance + neuralNudge,
+            8.0f,
+            280.0f
+        );
+        const bool learnedDecision = autogd::g_policy.ready();
+        if (nearestDistance > decisionDistance) return;
 
         fields->jumpState = state;
         fields->jumpDistance = nearestDistance;
@@ -548,6 +615,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     void resetLevel() {
         auto* fields = m_fields.self();
         autogd::g_policy.save();
+        autogd::g_timing.save();
         fields->releaseNextFrame = false;
         this->clearTarget();
         PlayLayer::resetLevel();
@@ -555,6 +623,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
     void onQuit() {
         autogd::g_policy.save();
+        autogd::g_timing.save();
         PlayLayer::onQuit();
     }
 
@@ -587,6 +656,12 @@ private:
 
     void finishTarget(bool survived) {
         auto* fields = m_fields.self();
+
+        autogd::g_timing.record(
+            fields->targetSignature,
+            survived,
+            fields->hasJumpState ? fields->jumpDistance : -1.0f
+        );
 
         if (autogd::learningEnabled() && !fields->waitStates.empty()) {
             if (survived) {
@@ -643,6 +718,8 @@ private:
     void clearTarget() {
         auto* fields = m_fields.self();
         fields->targetObjectId = -1;
+        fields->targetSignature = 0;
+        fields->targetJumpDistance = autogd::FallbackJumpDistance;
         fields->targetRightX = 0.0f;
         fields->observationCooldown = 0;
         fields->hasJumpedForTarget = false;
@@ -676,7 +753,7 @@ private:
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
         fields->status->setString(fmt::format(
-            "AutoGD: {} | P {:.2f} | Опыт {}",
+            "AutoGD: {} | P {:.2f} | DATA {}",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
             fields->lastProbability,
             autogd::g_policy.sampleCount()
