@@ -1,16 +1,111 @@
 {
-  "geode": "6.0.0",
-  "gd": {
-    "win": "2.2091"
-  },
-  "id": "autogd.autogd",
-  "name": "AutoGD",
-  "version": "0.4.0",
-  "developer": "AutoGD Project",
-  "description": "Level-map lookahead, persistent action memory and learned press timing.",
-  "tags": [
-    "gameplay",
-    "utility",
-    "offline"
-  ]
+	"geode": "6.0.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091"
+	},
+	"id": "autogd.autogd",
+	"name": "AutoGD",
+	"version": "0.5.0",
+	"developers": ["AutoGD Project"],
+	"description": "Automatically finds an input sequence that clears a level, with the game itself as the verifier.",
+	"tags": ["gameplay", "utility", "offline", "cheat"],
+	"links": {
+		"source": "https://github.com/LonLonAlex/AutoGD"
+	},
+	"issues": {
+		"info": "Report problems on the GitHub issue tracker.",
+		"url": "https://github.com/gdsolver/gdsolver/issues"
+	},
+	"settings": {
+		"play-menu": {
+			"type": "bool",
+			"name": "Choose the mode on Play",
+			"description": "Clicking a level's play button opens a menu: Normal, Replay or Solve. Off, a click just plays the level, as without the mod, and holding the play button opens the menu instead.",
+			"default": true
+		},
+		"key-overlay": {
+			"type": "keybind",
+			"name": "Hide the overlay",
+			"description": "Refused while solving, and it never hides the bot badge.",
+			"default": "F1"
+		},
+		"key-pause": {
+			"type": "keybind",
+			"name": "Pause / resume",
+			"default": "F2"
+		},
+		"key-step1": {
+			"type": "keybind",
+			"name": "Step one substep",
+			"description": "Held down, it repeats.",
+			"default": "F3"
+		},
+		"key-step10": {
+			"type": "keybind",
+			"name": "Step ten substeps",
+			"description": "Held down, it repeats.",
+			"default": "F4"
+		},
+		"key-render": {
+			"type": "keybind",
+			"name": "Rendering on / off",
+			"description": "Only during a solve, where the frames go back to the fast loop. A replay you cannot see is not a replay.",
+			"default": "F5"
+		},
+		"key-hitboxes": {
+			"type": "keybind",
+			"name": "Hitboxes: off / on / only",
+			"default": "F6"
+		},
+		"key-replay": {
+			"type": "keybind",
+			"name": "Replay from the start",
+			"default": "F7"
+		},
+		"key-quit": {
+			"type": "keybind",
+			"name": "Quit to the level screen",
+			"default": "F9"
+		},
+		"key-itermap": {
+			"type": "keybind",
+			"name": "The iteration map",
+			"default": "F10"
+		},
+		"key-faster": {
+			"type": "keybind",
+			"name": "Spectating speed up",
+			"default": "Up"
+		},
+		"key-slower": {
+			"type": "keybind",
+			"name": "Spectating speed down",
+			"default": "Down"
+		},
+		"key-seek-back": {
+			"type": "keybind",
+			"name": "Seek back",
+			"description": "A frame step instead while the game is stopped. Refused during a solve.",
+			"default": "Left"
+		},
+		"key-seek-forward": {
+			"type": "keybind",
+			"name": "Seek forward",
+			"description": "A frame step instead while the game is stopped. Refused during a solve.",
+			"default": "Right"
+		},
+		"key-takeover-end": {
+			"type": "keybind",
+			"name": "End the human takeover",
+			"description": "Debugging: ends a takeover session started with cfg takeover= and closes its records.",
+			"default": "F8"
+		},
+		"key-replaypanel": {
+			"type": "keybind",
+			"name": "The replay panel",
+			"description": "Shows GD's own record of the deepest verified attempt in the free corner of the screen, on and off.",
+			"default": "Tab"
+		}
+	}
 }
