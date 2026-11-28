@@ -382,6 +382,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         int statusCounter = 0;
         bool hasJumpedForTarget = false;
         bool hasJumpState = false;
+        float jumpDistance = 0.0f;
         autogd::State jumpState{};
         std::vector<autogd::State> waitStates;
         float lastProbability = 0.0f;
@@ -481,6 +482,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (!shouldJump) return;
 
         fields->jumpState = state;
+        fields->jumpDistance = nearestDistance;
         fields->hasJumpState = true;
         fields->hasJumpedForTarget = true;
 
@@ -559,10 +561,18 @@ private:
                     autogd::g_policy.learn(fields->jumpState, 1.0f);
                 }
             } else if (fields->hasJumpState) {
-                // The jump timing failed. Keep the prior waiting states as
-                // safe, and teach the network not to repeat that exact timing.
-                for (const auto& state : fields->waitStates) {
-                    autogd::g_policy.learn(state, 0.0f);
+                // If the failed jump was very close to the obstacle, teach
+                // the policy to try a little earlier on the next attempt.
+                const bool likelyLate = fields->jumpDistance < 112.0f;
+                const std::size_t positiveFrom =
+                    fields->waitStates.size() > 2
+                        ? fields->waitStates.size() - 2
+                        : 0;
+                for (std::size_t i = 0; i < fields->waitStates.size(); ++i) {
+                    autogd::g_policy.learn(
+                        fields->waitStates[i],
+                        likelyLate && i >= positiveFrom ? 1.0f : 0.0f
+                    );
                 }
                 autogd::g_policy.learn(fields->jumpState, 0.0f);
             } else {
@@ -599,6 +609,7 @@ private:
         fields->observationCooldown = 0;
         fields->hasJumpedForTarget = false;
         fields->hasJumpState = false;
+        fields->jumpDistance = 0.0f;
         fields->waitStates.clear();
     }
 
