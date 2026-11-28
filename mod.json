@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "developer": "AutoGD Project",
-  "description": "AutoGDLevels with gameplay-object perception and persistent neural learning.",
+  "description": "AutoGDLevels with English UI, level scanning and persistent adaptive timing.",
   "tags": [
     "gameplay",
     "utility",
