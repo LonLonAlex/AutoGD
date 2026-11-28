@@ -555,6 +555,8 @@ struct TimingEntry {
 struct ActionSuggestion {
     float distance = 68.0f;
     int holdFrames = 1;
+    bool useNeuralNudge = true;
+    bool exploring = false;
 };
 
 // A per-obstacle timing search. When the same pattern kills the player,
@@ -611,32 +613,66 @@ public:
         return true;
     }
 
-    ActionSuggestion suggestedAction(std::uint64_t signature, float fallback) const {
+    ActionSuggestion suggestedAction(
+        std::uint64_t signature,
+        float fallback,
+        bool robotMode = false
+    ) const {
         const auto* entry = find(signature);
-        if (!entry) return {fallback, 1};
+        if (!entry) return {fallback, 1, true, false};
         if (entry->solved) {
-            return {entry->solvedDistance, static_cast<int>(entry->solvedHoldFrames)};
+            // A proven schedule is replayed exactly. The neural net must not
+            // perturb a known-good timing on the next attempt.
+            return {
+                entry->solvedDistance,
+                static_cast<int>(entry->solvedHoldFrames),
+                false,
+                false
+            };
         }
 
-        // Failed attempts are not replayed with the same button schedule.
-        // The sweep explores both timing and press length; robot jumps use
-        // the hold component while cube jumps stay as one-tick taps.
-        static constexpr std::array<ActionSuggestion, 24> Trials = {{
-            {68.0f, 1}, {84.0f, 1}, {52.0f, 1}, {100.0f, 1},
-            {36.0f, 1}, {116.0f, 1}, {132.0f, 1}, {148.0f, 1},
-            {68.0f, 2}, {84.0f, 2}, {52.0f, 2}, {100.0f, 2},
-            {36.0f, 2}, {116.0f, 2}, {132.0f, 2}, {148.0f, 2},
-            {68.0f, 3}, {84.0f, 3}, {52.0f, 3}, {100.0f, 3},
-            {36.0f, 3}, {116.0f, 3}, {132.0f, 3}, {148.0f, 3}
-        }};
-
-        if (entry->failures < Trials.size()) {
-            return Trials[entry->failures];
+        // Once a section has killed the player, deterministic schedule search
+        // has priority over the neural score so the next attempt cannot be
+        // nudged back toward the same failed action.
+        if (robotMode) {
+            static constexpr std::array<ActionSuggestion, 24> RobotTrials = {{
+                {68.0f, 1}, {84.0f, 1}, {52.0f, 1}, {100.0f, 1},
+                {36.0f, 1}, {116.0f, 1}, {132.0f, 1}, {148.0f, 1},
+                {68.0f, 2}, {84.0f, 2}, {52.0f, 2}, {100.0f, 2},
+                {36.0f, 2}, {116.0f, 2}, {132.0f, 2}, {148.0f, 2},
+                {68.0f, 3}, {84.0f, 3}, {52.0f, 3}, {100.0f, 3},
+                {36.0f, 3}, {116.0f, 3}, {132.0f, 3}, {148.0f, 3}
+            }};
+            if (entry->failures < RobotTrials.size()) {
+                auto trial = RobotTrials[entry->failures];
+                trial.useNeuralNudge = false;
+                trial.exploring = true;
+                return trial;
+            }
+            const auto extra = entry->failures - static_cast<std::uint32_t>(RobotTrials.size());
+            return {
+                40.0f + static_cast<float>(extra % 16) * 16.0f,
+                1 + static_cast<int>((extra / 16) % 8),
+                false,
+                true
+            };
         }
-        const auto extra = entry->failures - static_cast<std::uint32_t>(Trials.size());
+
+        static constexpr std::array<float, 16> CubeTrials = {
+            24.0f, 36.0f, 48.0f, 60.0f,
+            68.0f, 76.0f, 84.0f, 96.0f,
+            108.0f, 120.0f, 132.0f, 148.0f,
+            164.0f, 180.0f, 196.0f, 212.0f
+        };
+        if (entry->failures < CubeTrials.size()) {
+            return {CubeTrials[entry->failures], 1, false, true};
+        }
+        const auto extra = entry->failures - static_cast<std::uint32_t>(CubeTrials.size());
         return {
-            40.0f + static_cast<float>(extra % 16) * 16.0f,
-            1 + static_cast<int>((extra / 16) % 8)
+            24.0f + static_cast<float>(extra % 24) * 8.0f,
+            1,
+            false,
+            true
         };
     }
 
