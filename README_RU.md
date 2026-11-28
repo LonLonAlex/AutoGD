@@ -3,42 +3,47 @@
 Independent Geometry Dash Geode mod for GD Steam 2.2091 / Geode 6.0.0 /
 Windows x64.
 
-The current codebase is maintained directly in this repository. Open
-**Settings → AutoGDLevels** in the game's main menu.
+Open **Settings → AutoGDLevels** in the game's main menu. AutoGD's own
+level-object scanner, cube/robot controller, per-pattern timing fallback and
+settings UI remain in this repository.
 
-## Reinforcement learning (v0.5.0)
+## Original GeoDashML learning code
 
-The old per-frame binary classifier has been replaced by a compact C++ PPO
-actor-critic implementation, adapted to AutoGD's existing 336-feature
-observations and current cube/robot controller.
+The actual learning source files from
+[1SS28/GeoDashML](https://github.com/1SS28/GeoDashML) are included unchanged
+under their MIT license:
 
-- **Actor:** chooses one of two actions, wait/release or jump/press.
-- **Critic:** estimates the expected future return for the current observation.
-- **GAE:** gamma 0.99 and lambda 0.95 propagate the result of an obstacle
-  attempt through the ordered decisions that preceded it.
-- **PPO:** clipped policy objective (0.20), normalized advantages, entropy
-  bonus, Adam updates and gradient clipping.
-- **Rewards:** a small per-decision cost, +1 for clearing the obstacle and -1
-  for dying before clearing it.
+- `resources/python/gdrl/policy.py`: original PyTorch `ActorCritic`,
+  separate actor/critic networks, action sampling and checkpoint support.
+- `resources/python/gdrl/ppo.py`: original `RolloutBuffer`, GAE, clipped
+  PPO objective, Adam optimizer and gradient clipping.
 
-PPO makes bounded early decisions on every obstacle, including patterns whose
-successful timing was already stored. Its window is limited to 64 game units
-before the calibrated timing; if the actor waits, the stored timing remains the
-fallback. Training is performed at each obstacle outcome and is saved after
-each completed training attempt. This is not a full physics
-simulator or exact death-frame predictor. Ship, UFO, wave, ball, spider and
-swing controllers are still outside the current autopilot's supported modes.
+The native AutoGD mod does not implement a replacement PPO algorithm. It sends
+its existing 336-feature observations to a small Python worker; that worker
+imports and calls the original `ActorCritic.act`, `RolloutBuffer.add/compute`
+and `PPO.update`. Passed hazards are non-terminal rewards; a death marks the
+current attempt terminal. AutoGD's calibrated timing remains a safety fallback,
+and fallback presses are recorded as the action actually executed.
 
-## Persistence and source
+### One-time Python requirement
 
-PPO parameters and optimizer state are saved to
-`autogd-ppo-v1.bin`; per-pattern timings remain in
-`autogd-timing-v2.bin`. The previous `autogd-brain-v5.bin` classifier archive
-is left untouched because its weights and binary labels are not compatible
-with PPO.
+Install 64-bit Python 3.13 and the two runtime packages:
 
-The PPO learning method was adapted from the approach described by
-[GeoDashML](https://github.com/1SS28/GeoDashML) (MIT-licensed research
-project). AutoGD does not import its Geode bridge, menus, server, training
-environment, or full solver; the controller, observation pipeline, UI and
-timing calibration remain AutoGD's own code.
+```bat
+py -3.13 -m pip install numpy torch
+```
+
+The packaged Python worker starts automatically. The HUD shows `PY LOAD`
+during startup and `PY OK` when the original trainer is ready. Python errors
+are written to `autogd-ppo-python.log` in the AutoGD Geode persistent data
+directory.
+
+The checkpoint `autogd-geodashml-ppo.pt` stores model weights, Adam state,
+the partially filled rollout buffer, counters and random-generator state.
+It is saved after every death and at least every 16 passed obstacles. The old
+`autogd-brain-v5.bin` classifier file is left untouched and is not used by
+the new trainer.
+
+Only the original learning files and their MIT license are taken from GeoDashML.
+Its Geode bridge, menus, server, training environment, search bot and full
+solver are not included.

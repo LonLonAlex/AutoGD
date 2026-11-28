@@ -5,13 +5,18 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace autogd {
 
@@ -20,7 +25,8 @@ inline constexpr std::size_t FeaturesPerObject = 12;
 inline constexpr std::size_t GlobalFeatureCount = 16;
 inline constexpr std::size_t ActionHistoryCount = 8;
 inline constexpr std::size_t FeaturesPerAction = 4;
-inline constexpr std::size_t ActionHistoryFeatureCount = ActionHistoryCount * FeaturesPerAction;
+inline constexpr std::size_t ActionHistoryFeatureCount =
+    ActionHistoryCount * FeaturesPerAction;
 
 using State = std::array<float,
     GlobalFeatureCount + ActionHistoryFeatureCount +
@@ -34,562 +40,406 @@ struct ActionMemory {
 };
 
 struct PolicyDecision {
-    int action = 0;                 // 0 = wait/release, 1 = jump/press
-    float oldLogProbability = 0.0f;
-    float value = 0.0f;
-    float jumpProbability = 0.0f;
-};
-
-struct RolloutStep {
-    State state{};
     int action = 0;
     float oldLogProbability = 0.0f;
     float value = 0.0f;
+    float jumpProbability = 0.5f;
 };
 
-namespace ppo_detail {
-
-template <class T>
-void appendPod(geode::ByteVector& bytes, const T& value) {
-    const auto* begin = reinterpret_cast<const std::uint8_t*>(&value);
-    bytes.insert(bytes.end(), begin, begin + sizeof(T));
-}
-
-template <class T>
-bool readPod(const geode::ByteVector& bytes, std::size_t& cursor, T& value) {
-    if (cursor > bytes.size() || sizeof(T) > bytes.size() - cursor) return false;
-    std::memcpy(&value, bytes.data() + cursor, sizeof(T));
-    cursor += sizeof(T);
-    return true;
-}
-
-inline bool readFiniteFloat(
-    const geode::ByteVector& bytes,
-    std::size_t& cursor,
-    float& value
-) {
-    return readPod(bytes, cursor, value) && std::isfinite(value);
-}
-
-inline float randomSigned(std::uint64_t& seed) {
-    seed ^= seed >> 12;
-    seed ^= seed << 25;
-    seed ^= seed >> 27;
-    const auto value = seed * 0x2545F4914F6CDD1Dull;
-    const auto mantissa = static_cast<std::uint32_t>(value >> 40);
-    return (static_cast<float>(mantissa) / 8388607.5f) - 1.0f;
-}
-
-} // namespace ppo_detail
-
-// Small fully-connected network used by the PPO actor and critic.
-// The networks are intentionally independent, as in the GeoDashML PPO layout.
-template <std::size_t OutputCount>
-class PPOModel {
+// IPC adapter only. Neural networks, rollout buffer, GAE and PPO update are
+// imported directly from GeoDashML's original Python files.
+class PPOBridge {
 public:
-    static constexpr std::size_t InputCount = State{}.size();
-    static constexpr std::size_t HiddenCount = 64;
-    static constexpr std::size_t W1Offset = 0;
-    static constexpr std::size_t B1Offset = HiddenCount * InputCount;
-    static constexpr std::size_t W2Offset = B1Offset + HiddenCount;
-    static constexpr std::size_t B2Offset = W2Offset + OutputCount * HiddenCount;
-    static constexpr std::size_t ParameterCount = B2Offset + OutputCount;
-
-    struct ForwardResult {
-        std::array<float, HiddenCount> hidden{};
-        std::array<float, OutputCount> output{};
-    };
-
-    void initialize(
-        std::uint64_t seed,
-        const std::array<float, OutputCount>& outputBias
-    ) {
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            for (std::size_t i = 0; i < InputCount; ++i) {
-                m_parameters[W1Offset + h * InputCount + i] =
-                    ppo_detail::randomSigned(seed) * 0.0125f;
-            }
-            m_parameters[B1Offset + h] = 0.0f;
-        }
-        for (std::size_t o = 0; o < OutputCount; ++o) {
-            for (std::size_t h = 0; h < HiddenCount; ++h) {
-                m_parameters[W2Offset + o * HiddenCount + h] =
-                    ppo_detail::randomSigned(seed) * 0.01f;
-            }
-            m_parameters[B2Offset + o] = outputBias[o];
-        }
-    }
-
-    ForwardResult evaluate(const State& state) const {
-        ForwardResult result;
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            float sum = m_parameters[B1Offset + h];
-            const auto row = W1Offset + h * InputCount;
-            for (std::size_t i = 0; i < InputCount; ++i) {
-                sum += m_parameters[row + i] * state[i];
-            }
-            result.hidden[h] = std::tanh(sum);
-        }
-
-        for (std::size_t o = 0; o < OutputCount; ++o) {
-            float sum = m_parameters[B2Offset + o];
-            const auto row = W2Offset + o * HiddenCount;
-            for (std::size_t h = 0; h < HiddenCount; ++h) {
-                sum += m_parameters[row + h] * result.hidden[h];
-            }
-            result.output[o] = sum;
-        }
-        return result;
-    }
-
-    void accumulateGradient(
-        const State& state,
-        const ForwardResult& forward,
-        const std::array<float, OutputCount>& outputGradient,
-        std::array<float, ParameterCount>& gradient
-    ) const {
-        std::array<float, HiddenCount> hiddenGradient{};
-
-        for (std::size_t o = 0; o < OutputCount; ++o) {
-            gradient[B2Offset + o] += outputGradient[o];
-            const auto row = W2Offset + o * HiddenCount;
-            for (std::size_t h = 0; h < HiddenCount; ++h) {
-                gradient[row + h] += outputGradient[o] * forward.hidden[h];
-                hiddenGradient[h] += outputGradient[o] * m_parameters[row + h];
-            }
-        }
-
-        for (std::size_t h = 0; h < HiddenCount; ++h) {
-            const float delta = hiddenGradient[h] *
-                (1.0f - forward.hidden[h] * forward.hidden[h]);
-            gradient[B1Offset + h] += delta;
-            const auto row = W1Offset + h * InputCount;
-            for (std::size_t i = 0; i < InputCount; ++i) {
-                gradient[row + i] += delta * state[i];
-            }
-        }
-    }
-
-    void applyGradient(
-        const std::array<float, ParameterCount>& gradient,
-        float scale,
-        float learningRate
-    ) {
-        double normSquared = 0.0;
-        for (float value : gradient) {
-            const double scaled = static_cast<double>(value * scale);
-            normSquared += scaled * scaled;
-        }
-
-        const float norm = static_cast<float>(std::sqrt(normSquared));
-        const float clipScale = norm > 0.5f ? 0.5f / norm : 1.0f;
-
-        ++m_adamStep;
-        const float correction1 = 1.0f -
-            std::pow(0.9f, static_cast<float>(m_adamStep));
-        const float correction2 = 1.0f -
-            std::pow(0.999f, static_cast<float>(m_adamStep));
-
-        for (std::size_t i = 0; i < ParameterCount; ++i) {
-            const float g = gradient[i] * scale * clipScale;
-            m_firstMoment[i] = 0.9f * m_firstMoment[i] + 0.1f * g;
-            m_secondMoment[i] = 0.999f * m_secondMoment[i] + 0.001f * g * g;
-
-            const float first = m_firstMoment[i] / std::max(correction1, 1.0e-8f);
-            const float second = m_secondMoment[i] / std::max(correction2, 1.0e-8f);
-            m_parameters[i] -= learningRate * first /
-                (std::sqrt(second) + 1.0e-8f);
-        }
-    }
-
-    void saveTo(geode::ByteVector& bytes) const {
-        for (float value : m_parameters) ppo_detail::appendPod(bytes, value);
-        for (float value : m_firstMoment) ppo_detail::appendPod(bytes, value);
-        for (float value : m_secondMoment) ppo_detail::appendPod(bytes, value);
-        ppo_detail::appendPod(bytes, m_adamStep);
-    }
-
-    bool loadFrom(const geode::ByteVector& bytes, std::size_t& cursor) {
-        for (auto& value : m_parameters) {
-            if (!ppo_detail::readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        for (auto& value : m_firstMoment) {
-            if (!ppo_detail::readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        for (auto& value : m_secondMoment) {
-            if (!ppo_detail::readFiniteFloat(bytes, cursor, value)) return false;
-        }
-        return ppo_detail::readPod(bytes, cursor, m_adamStep);
-    }
-
-private:
-    std::array<float, ParameterCount> m_parameters{};
-    std::array<float, ParameterCount> m_firstMoment{};
-    std::array<float, ParameterCount> m_secondMoment{};
-    std::uint64_t m_adamStep = 0;
-};
-
-class PPOPolicy {
-public:
-    static constexpr std::size_t InputCount = State{}.size();
-    static constexpr std::size_t HiddenCount = PPOModel<2>::HiddenCount;
-    static constexpr float Gamma = 0.99f;
-    static constexpr float GaeLambda = 0.95f;
-    static constexpr float ClipRange = 0.20f;
-    static constexpr float EntropyCoefficient = 0.01f;
-    static constexpr float LearningRate = 0.0003f;
-    static constexpr int TrainingEpochs = 4;
-
-    PPOPolicy() {
-        // Begin cautiously: wait has a higher initial probability than jump.
-        m_actor.initialize(
-            0xA0761D6478BD642Full,
-            std::array<float, 2>{0.0f, -1.10f}
-        );
-        m_critic.initialize(
-            0xE7037ED1A0B428DBull,
-            std::array<float, 1>{0.0f}
-        );
-    }
+    PPOBridge() = default;
+    PPOBridge(const PPOBridge&) = delete;
+    PPOBridge& operator=(const PPOBridge&) = delete;
+    ~PPOBridge() { shutdown(); }
 
     bool load() {
-        auto result = geode::utils::file::readBinary(
-            geode::Mod::get()->getPersistentDir() / "autogd-ppo-v1.bin"
+#if !defined(_WIN32)
+        return false;
+#else
+        if (m_started) return m_process != nullptr;
+        m_started = true;
+
+        const auto resources = geode::Mod::get()->getResourcesDir();
+        const auto workerPath = resources / "python" / "autogd_worker.py";
+        const auto checkpointPath =
+            geode::Mod::get()->getPersistentDir() / "autogd-geodashml-ppo.pt";
+        const auto logPath =
+            geode::Mod::get()->getPersistentDir() / "autogd-ppo-python.log";
+
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+
+        HANDLE childIn = nullptr, parentIn = nullptr;
+        HANDLE parentOut = nullptr, childOut = nullptr;
+        if (!CreatePipe(&childIn, &parentIn, &sa, 0) ||
+            !CreatePipe(&parentOut, &childOut, &sa, 0)) {
+            closeHandle(childIn); closeHandle(parentIn);
+            closeHandle(parentOut); closeHandle(childOut);
+            log::error("AutoGD PPO: could not create Python pipes");
+            return false;
+        }
+        SetHandleInformation(parentIn, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(parentOut, HANDLE_FLAG_INHERIT, 0);
+
+        HANDLE errorLog = CreateFileW(
+            logPath.wstring().c_str(), FILE_APPEND_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL, nullptr
         );
-        if (!result) return false;
 
-        const auto& bytes = result.unwrap();
-        std::size_t cursor = 0;
-        std::uint32_t magic = 0;
-        std::uint32_t version = 0;
-        std::uint32_t inputCount = 0;
-        std::uint32_t hiddenCount = 0;
-        std::uint32_t historyCount = 0;
-        std::uint32_t historyHead = 0;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = childIn;
+        si.hStdOutput = childOut;
+        si.hStdError = errorLog != INVALID_HANDLE_VALUE ? errorLog : childOut;
 
-        if (!ppo_detail::readPod(bytes, cursor, magic) ||
-            !ppo_detail::readPod(bytes, cursor, version) ||
-            !ppo_detail::readPod(bytes, cursor, inputCount) ||
-            !ppo_detail::readPod(bytes, cursor, hiddenCount) ||
-            !ppo_detail::readPod(bytes, cursor, m_successes) ||
-            !ppo_detail::readPod(bytes, cursor, m_failures) ||
-            !ppo_detail::readPod(bytes, cursor, m_decisions) ||
-            !ppo_detail::readPod(bytes, cursor, m_updates) ||
-            !ppo_detail::readPod(bytes, cursor, historyCount) ||
-            !ppo_detail::readPod(bytes, cursor, historyHead) ||
-            !ppo_detail::readPod(bytes, cursor, m_rng)) {
-            return false;
-        }
+        PROCESS_INFORMATION pi{};
+        const auto worker = workerPath.wstring();
+        const auto checkpoint = checkpointPath.wstring();
+        const auto cwd = resources.wstring();
 
-        if (magic != FileMagic || version != FileVersion ||
-            inputCount != InputCount || hiddenCount != HiddenCount ||
-            historyCount > ActionHistoryCount || historyHead >= ActionHistoryCount) {
-            return false;
-        }
+        const std::array<std::wstring, 3> pythonLaunchers = {
+            L"py.exe -3.13 -u",
+            L"py.exe -3 -u",
+            L"python.exe -u"
+        };
 
-        if (!m_actor.loadFrom(bytes, cursor) ||
-            !m_critic.loadFrom(bytes, cursor)) {
-            return false;
-        }
+        bool launched = false;
+        for (const auto& launcher : pythonLaunchers) {
+            std::wstring command =
+                launcher + L" \"" + worker +
+                L"\" --checkpoint \"" + checkpoint + L"\"";
+            std::vector<wchar_t> writable(command.begin(), command.end());
+            writable.push_back(L'\0');
 
-        auto history = m_actionHistory;
-        for (auto& action : history) {
-            if (!ppo_detail::readFiniteFloat(bytes, cursor, action.distance) ||
-                !ppo_detail::readFiniteFloat(bytes, cursor, action.holdFrames) ||
-                !ppo_detail::readFiniteFloat(bytes, cursor, action.pressed) ||
-                !ppo_detail::readFiniteFloat(bytes, cursor, action.outcome)) {
-                return false;
+            if (CreateProcessW(
+                nullptr, writable.data(), nullptr, nullptr, TRUE,
+                CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi
+            )) {
+                launched = true;
+                break;
             }
         }
-        if (cursor != bytes.size()) return false;
 
-        m_actionHistory = history;
-        m_historyCount = historyCount;
-        m_historyHead = historyHead;
-        m_dirty = false;
-        m_unsavedExamples = 0;
+        closeHandle(childIn);
+        closeHandle(childOut);
+        if (errorLog != INVALID_HANDLE_VALUE) closeHandle(errorLog);
+
+        if (!launched) {
+            closeHandle(parentIn);
+            closeHandle(parentOut);
+            log::error(
+                "AutoGD PPO: Python launch failed; install Python + numpy + torch"
+            );
+            return false;
+        }
+
+        m_stdin = parentIn;
+        m_stdout = parentOut;
+        m_process = pi.hProcess;
+        closeHandle(pi.hThread);
+        log::info("AutoGD PPO: original GeoDashML worker launched");
         return true;
+#endif
+    }
+
+    bool runtimeReady() {
+#if defined(_WIN32)
+        return pollHandshake();
+#else
+        return false;
+#endif
     }
 
     PolicyDecision chooseAction(const State& state, bool explore) {
-        const auto actor = m_actor.evaluate(state);
-        const auto probabilities = softmax(actor.output);
-        const auto critic = m_critic.evaluate(state);
+        PolicyDecision fallback{};
+#if defined(_WIN32)
+        if (!pollHandshake()) return fallback;
 
-        int action = 0;
-        if (explore) {
-            action = randomUnit() < probabilities[1] ? 1 : 0;
-        } else {
-            action = probabilities[1] >= probabilities[0] ? 1 : 0;
+        const std::uint8_t type = MsgAct;
+        const std::uint8_t flags = explore ? 1u : 0u;
+        if (!writeExact(m_stdin, &type, sizeof(type)) ||
+            !writeExact(m_stdin, &flags, sizeof(flags)) ||
+            !writeExact(m_stdin, state.data(),
+                static_cast<DWORD>(sizeof(float) * state.size()))) {
+            fail("failed to send observation");
+            return fallback;
         }
 
+        WorkerResponse response{};
+        if (!readExact(m_stdout, &response, sizeof(response)) ||
+            response.type != RespAct || response.status != 0) {
+            fail("invalid action response from Python worker");
+            return fallback;
+        }
+        updateStats(response);
         return {
-            action,
-            std::log(std::max(probabilities[static_cast<std::size_t>(action)], 1.0e-8f)),
-            critic.output[0],
-            probabilities[1]
+            std::clamp(response.action, 0, 1),
+            response.logProbability,
+            response.value,
+            std::clamp(response.jumpProbability, 0.0f, 1.0f)
         };
+#else
+        (void)state; (void)explore;
+        return fallback;
+#endif
     }
 
-    float jumpProbability(const State& state) const {
-        return softmax(m_actor.evaluate(state).output)[1];
+    // Register the exact timing-fallback press as action=1 in the upstream
+    // policy distribution, so stored training data matches executed input.
+    void forceJump(const State& state, bool record) {
+#if defined(_WIN32)
+        if (!pollHandshake()) return;
+        const std::uint8_t type = MsgForce;
+        const std::uint8_t flags = record ? 1u : 0u;
+
+        if (!writeExact(m_stdin, &type, sizeof(type)) ||
+            !writeExact(m_stdin, &flags, sizeof(flags)) ||
+            !writeExact(m_stdin, state.data(),
+                static_cast<DWORD>(sizeof(float) * state.size()))) {
+            fail("failed to record timing-fallback action");
+            return;
+        }
+
+        WorkerResponse response{};
+        if (!readExact(m_stdout, &response, sizeof(response)) ||
+            response.type != RespForce || response.status != 0) {
+            fail("invalid forced-action response from Python worker");
+            return;
+        }
+        updateStats(response);
+#else
+        (void)state; (void)record;
+#endif
     }
 
-    // One rollout is the ordered sequence of policy decisions for one
-    // obstacle. The terminal reward is propagated through the sequence by GAE.
-    void trainRollout(const std::vector<RolloutStep>& rollout, bool survived) {
-        if (rollout.empty()) return;
+    // Passing a hazard is a non-terminal transition. Death terminates the
+    // current level attempt in the upstream RolloutBuffer.
+    void finishObstacle(bool survived) {
+#if defined(_WIN32)
+        if (!pollHandshake()) return;
+        const std::uint8_t type = MsgFinish;
+        const std::uint8_t outcome = survived ? 1u : 0u;
 
-        struct TrainingItem {
-            State state{};
-            int action = 0;
-            float oldLogProbability = 0.0f;
-            float oldValue = 0.0f;
-            float reward = 0.0f;
-            float advantage = 0.0f;
-            float targetValue = 0.0f;
-        };
-
-        std::vector<TrainingItem> batch;
-        batch.reserve(rollout.size());
-        for (std::size_t i = 0; i < rollout.size(); ++i) {
-            TrainingItem item;
-            item.state = rollout[i].state;
-            item.action = std::clamp(rollout[i].action, 0, 1);
-            item.oldLogProbability = rollout[i].oldLogProbability;
-            item.oldValue = rollout[i].value;
-            // Small decision cost encourages timely actions instead of waiting forever.
-            item.reward = -0.0015f;
-            if (i + 1 == rollout.size()) {
-                item.reward += survived ? 1.0f : -1.0f;
-            }
-            batch.push_back(std::move(item));
+        if (!writeExact(m_stdin, &type, sizeof(type)) ||
+            !writeExact(m_stdin, &outcome, sizeof(outcome))) {
+            fail("failed to send obstacle outcome");
+            return;
         }
 
-        float nextValue = 0.0f;
-        float gae = 0.0f;
-        for (std::size_t reverse = batch.size(); reverse > 0; --reverse) {
-            auto& item = batch[reverse - 1];
-            const float continuation = reverse == batch.size() ? 0.0f : 1.0f;
-            const float delta = item.reward +
-                Gamma * continuation * nextValue - item.oldValue;
-            gae = delta + Gamma * GaeLambda * continuation * gae;
-            item.advantage = gae;
-            item.targetValue = gae + item.oldValue;
-            nextValue = item.oldValue;
+        WorkerResponse response{};
+        if (!readExact(m_stdout, &response, sizeof(response)) ||
+            response.type != RespFinish || response.status != 0) {
+            fail("invalid obstacle-outcome response from Python worker");
+            return;
         }
-
-        if (batch.size() > 1) {
-            float mean = 0.0f;
-            for (const auto& item : batch) mean += item.advantage;
-            mean /= static_cast<float>(batch.size());
-
-            float variance = 0.0f;
-            for (const auto& item : batch) {
-                const float difference = item.advantage - mean;
-                variance += difference * difference;
-            }
-            variance /= static_cast<float>(batch.size());
-            const float standardDeviation = std::sqrt(variance);
-            if (standardDeviation > 1.0e-6f) {
-                for (auto& item : batch) {
-                    item.advantage =
-                        (item.advantage - mean) / (standardDeviation + 1.0e-8f);
-                }
-            }
-        }
-
-        for (int epoch = 0; epoch < TrainingEpochs; ++epoch) {
-            std::array<float, PPOModel<2>::ParameterCount> actorGradient{};
-            std::array<float, PPOModel<1>::ParameterCount> criticGradient{};
-
-            for (const auto& item : batch) {
-                const auto actor = m_actor.evaluate(item.state);
-                const auto probabilities = softmax(actor.output);
-                const auto actionIndex = static_cast<std::size_t>(item.action);
-                const float newLogProbability =
-                    std::log(std::max(probabilities[actionIndex], 1.0e-8f));
-                const float ratio = std::exp(std::clamp(
-                    newLogProbability - item.oldLogProbability,
-                    -10.0f,
-                    10.0f
-                ));
-
-                float lossGradientByLogProbability = -ratio * item.advantage;
-                const bool clippedPositive =
-                    item.advantage > 0.0f && ratio > 1.0f + ClipRange;
-                const bool clippedNegative =
-                    item.advantage < 0.0f && ratio < 1.0f - ClipRange;
-                if (clippedPositive || clippedNegative) {
-                    lossGradientByLogProbability = 0.0f;
-                }
-
-                float entropy = 0.0f;
-                for (float probability : probabilities) {
-                    const float safeProbability = std::max(probability, 1.0e-8f);
-                    entropy -= safeProbability * std::log(safeProbability);
-                }
-
-                std::array<float, 2> actorOutputGradient{};
-                for (std::size_t action = 0; action < 2; ++action) {
-                    const float probability = probabilities[action];
-                    const float logProbability =
-                        std::log(std::max(probability, 1.0e-8f));
-                    const float selected = action == actionIndex ? 1.0f : 0.0f;
-                    actorOutputGradient[action] =
-                        lossGradientByLogProbability * (selected - probability) +
-                        EntropyCoefficient * probability * (logProbability + entropy);
-                }
-                m_actor.accumulateGradient(
-                    item.state, actor, actorOutputGradient, actorGradient
-                );
-
-                const auto critic = m_critic.evaluate(item.state);
-                const std::array<float, 1> criticOutputGradient = {
-                    critic.output[0] - item.targetValue
-                };
-                m_critic.accumulateGradient(
-                    item.state, critic, criticOutputGradient, criticGradient
-                );
-            }
-
-            const float gradientScale = 1.0f / static_cast<float>(batch.size());
-            m_actor.applyGradient(actorGradient, gradientScale, LearningRate);
-            m_critic.applyGradient(criticGradient, gradientScale, LearningRate);
-        }
-
-        m_decisions += static_cast<std::uint64_t>(rollout.size());
-        ++m_updates;
-        m_dirty = true;
-        ++m_unsavedExamples;
+        updateStats(response);
+        ++m_unsaved;
+#endif
     }
 
     std::array<float, ActionHistoryFeatureCount> historyFeatures() const {
         std::array<float, ActionHistoryFeatureCount> features{};
-        const std::size_t first = m_historyCount == ActionHistoryCount
-            ? m_historyHead
-            : 0;
-        for (std::size_t slot = 0; slot < m_historyCount; ++slot) {
-            const auto& action =
-                m_actionHistory[(first + slot) % ActionHistoryCount];
-            const auto base = slot * FeaturesPerAction;
-            features[base + 0] = action.distance;
-            features[base + 1] = action.holdFrames;
-            features[base + 2] = action.pressed;
-            features[base + 3] = action.outcome;
+        const auto first = m_historyCount == ActionHistoryCount ? m_historyHead : 0;
+        for (std::size_t i = 0; i < m_historyCount; ++i) {
+            const auto& a = m_history[(first + i) % ActionHistoryCount];
+            const auto base = i * FeaturesPerAction;
+            features[base + 0] = a.distance;
+            features[base + 1] = a.holdFrames;
+            features[base + 2] = a.pressed;
+            features[base + 3] = a.outcome;
         }
         return features;
     }
 
     void rememberAction(float distance, int holdFrames, bool pressed, bool survived) {
-        auto& action = m_actionHistory[m_historyHead];
-        action.distance = std::clamp(distance / 1800.0f, 0.0f, 1.5f);
-        action.holdFrames = std::clamp(
+        auto& a = m_history[m_historyHead];
+        a.distance = std::clamp(distance / 1800.0f, 0.0f, 1.5f);
+        a.holdFrames = std::clamp(
             static_cast<float>(holdFrames) / 30.0f, 0.0f, 1.0f
         );
-        action.pressed = pressed ? 1.0f : 0.0f;
-        action.outcome = survived ? 1.0f : -1.0f;
+        a.pressed = pressed ? 1.0f : 0.0f;
+        a.outcome = survived ? 1.0f : -1.0f;
         m_historyHead = (m_historyHead + 1) % ActionHistoryCount;
         m_historyCount = std::min<std::size_t>(
             m_historyCount + 1, ActionHistoryCount
         );
-        m_dirty = true;
-        ++m_unsavedExamples;
-    }
-
-    void recordOutcome(bool survived) {
-        if (survived) ++m_successes;
-        else ++m_failures;
-        m_dirty = true;
-        ++m_unsavedExamples;
     }
 
     bool save() {
-        if (!m_dirty) return true;
+#if defined(_WIN32)
+        if (!pollHandshake()) return false;
+        const std::uint8_t type = MsgSave;
+        if (!writeExact(m_stdin, &type, sizeof(type))) return false;
 
-        geode::ByteVector bytes;
-        bytes.reserve(64 + 3 * (
-            PPOModel<2>::ParameterCount + PPOModel<1>::ParameterCount
-        ) * sizeof(float));
-
-        ppo_detail::appendPod(bytes, FileMagic);
-        ppo_detail::appendPod(bytes, FileVersion);
-        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(InputCount));
-        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(HiddenCount));
-        ppo_detail::appendPod(bytes, m_successes);
-        ppo_detail::appendPod(bytes, m_failures);
-        ppo_detail::appendPod(bytes, m_decisions);
-        ppo_detail::appendPod(bytes, m_updates);
-        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(m_historyCount));
-        ppo_detail::appendPod(bytes, static_cast<std::uint32_t>(m_historyHead));
-        ppo_detail::appendPod(bytes, m_rng);
-
-        m_actor.saveTo(bytes);
-        m_critic.saveTo(bytes);
-
-        for (const auto& action : m_actionHistory) {
-            ppo_detail::appendPod(bytes, action.distance);
-            ppo_detail::appendPod(bytes, action.holdFrames);
-            ppo_detail::appendPod(bytes, action.pressed);
-            ppo_detail::appendPod(bytes, action.outcome);
+        WorkerResponse response{};
+        if (!readExact(m_stdout, &response, sizeof(response)) ||
+            response.type != RespSave || response.status != 0) {
+            fail("Python PPO checkpoint save failed");
+            return false;
         }
-
-        auto result = geode::utils::file::writeBinarySafe(
-            geode::Mod::get()->getPersistentDir() / "autogd-ppo-v1.bin",
-            bytes
-        );
-        if (!result) return false;
-
-        m_dirty = false;
-        m_unsavedExamples = 0;
+        updateStats(response);
+        m_unsaved = 0;
         return true;
+#else
+        return false;
+#endif
     }
 
     std::uint64_t successCount() const { return m_successes; }
     std::uint64_t failureCount() const { return m_failures; }
     std::size_t sampleCount() const { return static_cast<std::size_t>(m_decisions); }
-    std::size_t unsavedCount() const { return m_unsavedExamples; }
-    bool ready() const { return m_updates > 0; }
+    std::size_t unsavedCount() const { return m_unsaved; }
     std::uint64_t updateCount() const { return m_updates; }
+    bool ready() const { return m_ready; }
 
 private:
-    static constexpr std::uint32_t FileMagic = 0x31504741; // AGP1
-    static constexpr std::uint32_t FileVersion = 1;
+#if defined(_WIN32)
+#pragma pack(push, 1)
+    struct WorkerResponse {
+        std::uint8_t type = 0;
+        std::int32_t action = 0;
+        float logProbability = 0.0f;
+        float value = 0.0f;
+        float jumpProbability = 0.5f;
+        std::uint64_t decisions = 0;
+        std::uint64_t updates = 0;
+        std::uint64_t successes = 0;
+        std::uint64_t failures = 0;
+        std::uint8_t status = 0;
+    };
+#pragma pack(pop)
+    static_assert(sizeof(WorkerResponse) == 50);
 
-    PPOModel<2> m_actor;
-    PPOModel<1> m_critic;
-    std::array<ActionMemory, ActionHistoryCount> m_actionHistory{};
+    static constexpr std::uint8_t MsgAct = 1;
+    static constexpr std::uint8_t MsgFinish = 2;
+    static constexpr std::uint8_t MsgSave = 3;
+    static constexpr std::uint8_t MsgShutdown = 4;
+    static constexpr std::uint8_t MsgForce = 5;
+    static constexpr std::uint8_t RespReady = 0xA0;
+    static constexpr std::uint8_t RespAct = 0xA1;
+    static constexpr std::uint8_t RespFinish = 0xA2;
+    static constexpr std::uint8_t RespSave = 0xA3;
+    static constexpr std::uint8_t RespShutdown = 0xA4;
+    static constexpr std::uint8_t RespForce = 0xA5;
+
+    HANDLE m_stdin = nullptr;
+    HANDLE m_stdout = nullptr;
+    HANDLE m_process = nullptr;
+#endif
+    bool m_started = false;
+    bool m_ready = false;
+    bool m_failed = false;
+    std::array<ActionMemory, ActionHistoryCount> m_history{};
     std::size_t m_historyCount = 0;
     std::size_t m_historyHead = 0;
-    std::uint64_t m_successes = 0;
-    std::uint64_t m_failures = 0;
+    std::size_t m_unsaved = 0;
     std::uint64_t m_decisions = 0;
     std::uint64_t m_updates = 0;
-    std::uint64_t m_rng = 0xD1B54A32D192ED03ull;
-    std::size_t m_unsavedExamples = 0;
-    bool m_dirty = false;
+    std::uint64_t m_successes = 0;
+    std::uint64_t m_failures = 0;
 
-    std::uint64_t nextRandom() {
-        m_rng ^= m_rng >> 12;
-        m_rng ^= m_rng << 25;
-        m_rng ^= m_rng >> 27;
-        return m_rng * 0x2545F4914F6CDD1Dull;
+#if defined(_WIN32)
+    static void closeHandle(HANDLE& h) {
+        if (h && h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+            h = nullptr;
+        }
     }
 
-    float randomUnit() {
-        return static_cast<float>(
-            static_cast<double>(nextRandom() >> 11) /
-            9007199254740992.0
+    static bool writeExact(HANDLE h, const void* data, DWORD size) {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        DWORD total = 0;
+        while (total < size) {
+            DWORD written = 0;
+            if (!WriteFile(h, bytes + total, size - total, &written, nullptr) ||
+                written == 0) return false;
+            total += written;
+        }
+        return true;
+    }
+
+    static bool readExact(HANDLE h, void* data, DWORD size) {
+        auto* bytes = static_cast<std::uint8_t*>(data);
+        DWORD total = 0;
+        while (total < size) {
+            DWORD received = 0;
+            if (!ReadFile(h, bytes + total, size - total, &received, nullptr) ||
+                received == 0) return false;
+            total += received;
+        }
+        return true;
+    }
+
+    bool pollHandshake() {
+        if (m_ready) return true;
+        if (m_failed || !m_process || !m_stdout) return false;
+
+        DWORD available = 0;
+        if (!PeekNamedPipe(m_stdout, nullptr, 0, nullptr, &available, nullptr)) {
+            fail("Python worker pipe closed");
+            return false;
+        }
+        if (available < sizeof(WorkerResponse)) {
+            if (WaitForSingleObject(m_process, 0) == WAIT_OBJECT_0) {
+                fail("Python worker exited before ready; see autogd-ppo-python.log");
+            }
+            return false;
+        }
+
+        WorkerResponse response{};
+        if (!readExact(m_stdout, &response, sizeof(response)) ||
+            response.type != RespReady || response.status != 0) {
+            fail("invalid Python worker handshake");
+            return false;
+        }
+        updateStats(response);
+        m_ready = true;
+        log::info(
+            "AutoGD PPO: original GeoDashML runtime ready ({} decisions, {} updates)",
+            m_decisions, m_updates
         );
+        return true;
     }
 
-    static std::array<float, 2> softmax(const std::array<float, 2>& logits) {
-        const float maximum = std::max(logits[0], logits[1]);
-        const float first = std::exp(std::clamp(logits[0] - maximum, -30.0f, 0.0f));
-        const float second = std::exp(std::clamp(logits[1] - maximum, -30.0f, 0.0f));
-        const float total = std::max(first + second, 1.0e-8f);
-        return {first / total, second / total};
+    void updateStats(const WorkerResponse& r) {
+        m_decisions = r.decisions;
+        m_updates = r.updates;
+        m_successes = r.successes;
+        m_failures = r.failures;
     }
+
+    void fail(const char* reason) {
+        if (m_failed) return;
+        m_failed = true;
+        m_ready = false;
+        log::error("AutoGD PPO: {}. See autogd-ppo-python.log", reason);
+    }
+
+    void shutdown() {
+        if (m_ready && m_stdin) {
+            const std::uint8_t type = MsgShutdown;
+            (void)writeExact(m_stdin, &type, sizeof(type));
+        }
+        closeHandle(m_stdin);
+        closeHandle(m_stdout);
+        if (m_process) {
+            WaitForSingleObject(m_process, 2000);
+            if (WaitForSingleObject(m_process, 0) == WAIT_TIMEOUT) {
+                TerminateProcess(m_process, 0);
+                WaitForSingleObject(m_process, 1000);
+            }
+            closeHandle(m_process);
+        }
+    }
+#else
+    void shutdown() {}
+#endif
 };
 
 } // namespace autogd

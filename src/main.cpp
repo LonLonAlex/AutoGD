@@ -17,7 +17,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-PPOPolicy g_policy;
+PPOBridge g_policy;
 TimingOptimizer g_timing;
 bool g_policyLoaded = false;
 
@@ -25,23 +25,18 @@ constexpr float DetectionDistance = 420.0f;
 constexpr float ObservationDistance = 1800.0f;
 constexpr float FallbackJumpDistance = 68.0f;
 constexpr int ObservationIntervalFrames = 2;
-// trainRollout + rememberAction + recordOutcome normally reach this threshold
-// on every completed obstacle, so a crash cannot discard a long training run.
-constexpr std::size_t SaveAfterExamples = 3;
+constexpr std::size_t SaveAfterExamples = 1;
 
 void ensurePolicyLoaded() {
     if (g_policyLoaded) return;
-
-    const bool restored = g_policy.load();
+    const bool workerStarted = g_policy.load();
     const bool timingRestored = g_timing.load();
     g_policyLoaded = true;
-    log::info("AutoGD: timing calibration {} ({} patterns)", timingRestored ? "restored" : "new", g_timing.patternCount());
     log::info(
-        "AutoGD: {} persistent brain ({} examples, {} passed, {} deaths)",
-        restored ? "restored" : "new",
-        g_policy.sampleCount(),
-        g_policy.successCount(),
-        g_policy.failureCount()
+        "AutoGD: original GeoDashML Python worker {} (loading asynchronously); timing calibration {} ({} patterns)",
+        workerStarted ? "started" : "not started",
+        timingRestored ? "restored" : "new",
+        g_timing.patternCount()
     );
 }
 
@@ -565,7 +560,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         bool hasJumpState = false;
         float jumpDistance = 0.0f;
         autogd::State jumpState{};
-        std::vector<autogd::RolloutStep> rollout;
         float lastProbability = 0.0f;
     };
 
@@ -628,7 +622,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             fields->observationCooldown = 0;
             fields->hasJumpedForTarget = false;
             fields->hasJumpState = false;
-            fields->rollout.clear();
         }
 
         // If a target is active, keep learning about that exact target instead
@@ -649,49 +642,25 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         const auto state = autogd::observeLevel(
-            m_player1,
-            m_objects,
-            nearestDistance,
+            m_player1, m_objects, nearestDistance,
             autogd::g_policy.historyFeatures()
         );
-
         if (fields->targetJumpDistance < 0.0f) return;
 
-        // A known successful timing remains deterministic. For new or
-        // still-exploring patterns, PPO may choose an earlier press inside
-        // a bounded window; the calibrated timing remains the safety fallback.
+        // Original GeoDashML ActorCritic chooses wait/jump in a bounded window.
+        // AutoGD's known-good timing remains the safety fallback.
         const float decisionDistance = std::clamp(
-            fields->targetJumpDistance,
-            8.0f,
-            320.0f
+            fields->targetJumpDistance, 8.0f, 320.0f
         );
-        // PPO keeps learning even after TimingOptimizer has memorized a
-        // successful timing. Its early press is bounded to this small window;
-        // the calibrated timing remains the fallback if the actor keeps waiting.
-        const bool insidePolicyWindow =
-            nearestDistance > decisionDistance &&
-            nearestDistance <= decisionDistance + 64.0f;
-
         bool ppoSelectedJump = false;
-        if (insidePolicyWindow) {
+        if (nearestDistance > decisionDistance &&
+            nearestDistance <= decisionDistance + 64.0f) {
             if (fields->observationCooldown <= 0) {
                 const auto decision = autogd::g_policy.chooseAction(
-                    state,
-                    autogd::learningEnabled()
+                    state, autogd::learningEnabled()
                 );
                 fields->lastProbability = decision.jumpProbability;
-
-                if (autogd::learningEnabled() && fields->rollout.size() < 256) {
-                    fields->rollout.push_back({
-                        state,
-                        decision.action,
-                        decision.oldLogProbability,
-                        decision.value
-                    });
-                }
-
-                fields->observationCooldown =
-                    autogd::ObservationIntervalFrames;
+                fields->observationCooldown = autogd::ObservationIntervalFrames;
                 ppoSelectedJump = decision.action == 1;
             } else {
                 --fields->observationCooldown;
@@ -700,29 +669,28 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             --fields->observationCooldown;
         }
 
-        // If PPO waits, it can keep observing the approach. At the calibrated
-        // distance AutoGD still executes the known timing rather than missing
-        // the obstacle because an untrained policy selected "wait".
-        if (!ppoSelectedJump && nearestDistance > decisionDistance) {
-            return;
+        if (!ppoSelectedJump && nearestDistance > decisionDistance) return;
+        if (!ppoSelectedJump) {
+            autogd::g_policy.forceJump(state, autogd::learningEnabled());
         }
 
         fields->jumpState = state;
         fields->jumpDistance = nearestDistance;
         fields->hasJumpState = true;
         fields->hasJumpedForTarget = true;
-
         this->handleButton(true, 1, true);
         fields->buttonHeldByAuto = true;
         fields->releaseFramesRemaining = std::max(1, fields->targetHoldFrames);
 
         log::info(
-            "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, PPO decisions={}",
-            ppoSelectedJump ? "PPO" : "timing fallback",
+            "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, "
+            "GeoDashML decisions={}, updates={}",
+            ppoSelectedJump ? "GeoDashML PPO" : "timing fallback",
             fields->lastProbability,
             static_cast<unsigned int>(nearest->m_objectType),
             nearestDistance,
-            autogd::g_policy.sampleCount()
+            autogd::g_policy.sampleCount(),
+            autogd::g_policy.updateCount()
         );
     }
 
@@ -749,8 +717,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 fields->targetUseNeuralNudge = planned.useNeuralNudge;
                 fields->targetExploring = planned.exploring;
                 fields->targetRightX = object->getObjectRect().getMaxX();
-                // Keep the rollout: the collision with this hazard is the
-                // terminal result of the decisions made immediately before it.
                 fields->hasJumpState = false;
                 fields->jumpDistance = 0.0f;
             }
@@ -838,23 +804,10 @@ private:
             survived
         );
 
-        if (autogd::learningEnabled() && !fields->rollout.empty()) {
-            const auto decisions = fields->rollout.size();
-            autogd::g_policy.trainRollout(fields->rollout, survived);
-            log::info(
-                "AutoGD PPO: update {} used {} decisions; outcome={}, total decisions={}",
-                autogd::g_policy.updateCount(),
-                decisions,
-                survived ? "clear" : "death",
-                autogd::g_policy.sampleCount()
-            );
-        }
-
-        autogd::g_policy.recordOutcome(survived);
+        autogd::g_policy.finishObstacle(survived);
         if (autogd::g_policy.unsavedCount() >= autogd::SaveAfterExamples) {
-            if (!autogd::g_policy.save()) {
-                log::warn("AutoGD: could not save the persistent brain archive");
-            }
+            if (!autogd::g_policy.save())
+                log::warn("AutoGD: GeoDashML PPO checkpoint save failed");
         }
 
         this->clearTarget();
@@ -874,7 +827,6 @@ private:
         fields->hasJumpedForTarget = false;
         fields->hasJumpState = false;
         fields->jumpDistance = 0.0f;
-        fields->rollout.clear();
     }
 
     void ensureStatusLabel() {
@@ -902,8 +854,9 @@ private:
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
         fields->status->setString(fmt::format(
-            "AutoGD: {} | P {:.2f} | UPD {} | DATA {}",
+            "AutoGD: {} | PY {} | P {:.2f} | UPD {} | DATA {}",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
+            autogd::g_policy.runtimeReady() ? "OK" : "LOAD",
             fields->lastProbability,
             autogd::g_policy.updateCount(),
             autogd::g_policy.sampleCount()

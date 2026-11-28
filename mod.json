@@ -5,12 +5,22 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "developer": "AutoGD Project",
-  "description": "PPO actor-critic autopilot with persistent reinforcement learning.",
+  "description": "AutoGD autopilot using the original GeoDashML PPO training source.",
   "tags": [
     "gameplay",
     "utility",
     "offline"
-  ]
+  ],
+  "resources": {
+    "files": [
+      "resources/python/autogd_worker.py",
+      "resources/python/gdrl/__init__.py",
+      "resources/python/gdrl/policy.py",
+      "resources/python/gdrl/ppo.py",
+      "resources/python/GeoDashML-LICENSE.txt",
+      "resources/python/README_RU.txt"
+    ]
+  }
 }

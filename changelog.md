@@ -1,9 +1,8 @@
-# AutoGD 0.5.0
+# AutoGD 0.6.0
 
- * Replaced per-frame binary labels with PPO actor-critic reinforcement learning.
- * Added GAE, clipped policy updates, entropy regularization and Adam optimizer.
- * Added persistent PPO weights and optimizer state in a separate brain file.
- * Kept PPO active on memorized obstacles, added live update counters and
-   save-after-attempt behavior.
- * Kept AutoGD's original identity, settings panel, level observation and
-   per-pattern timing fallback.
+ * Added the original GeoDashML ActorCritic and PPO source files unchanged.
+ * Connected AutoGD's existing gameplay observations and outcomes to the
+   upstream ActorCritic, RolloutBuffer, GAE and PPO.update API.
+ * Added Python worker startup, persistent upstream policy/Adam state and
+   resumable rollout storage.
+ * Preserved AutoGD's name, settings panel, object scanner and timing fallback.
