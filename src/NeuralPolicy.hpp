@@ -659,10 +659,10 @@ public:
         }
 
         static constexpr std::array<float, 16> CubeTrials = {
-            24.0f, 36.0f, 48.0f, 60.0f,
-            68.0f, 76.0f, 84.0f, 96.0f,
-            108.0f, 120.0f, 132.0f, 148.0f,
-            164.0f, 180.0f, 196.0f, 212.0f
+            68.0f, 84.0f, 52.0f, 100.0f,
+            36.0f, 116.0f, 24.0f, 132.0f,
+            148.0f, 164.0f, 180.0f, 196.0f,
+            212.0f, 228.0f, 244.0f, 260.0f
         };
         if (entry->failures < CubeTrials.size()) {
             return {CubeTrials[entry->failures], 1, false, true};
