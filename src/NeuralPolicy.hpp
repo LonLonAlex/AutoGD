@@ -66,7 +66,7 @@ public:
         m_started = true;
 
         const auto resources = geode::Mod::get()->getResourcesDir();
-        const auto workerPath = resources / "python" / "autogd_worker.py";
+        const auto workerPath = resources / "autogd_worker.py";
         const auto checkpointPath =
             geode::Mod::get()->getPersistentDir() / "autogd-geodashml-ppo.pt";
         const auto logPath =
