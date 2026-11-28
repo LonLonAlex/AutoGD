@@ -1,30 +1,22 @@
-# AutoGD 0.5.0 — predictive solver
+# AutoGD
 
-**AutoGD больше не использует слабый нейросетевой автокликер как основной проходчик.** Вместо него подключён исходный код предиктивного решателя Geometry Dash из открытого проекта [gdsolver](https://github.com/gdsolver/gdsolver), лицензия MIT. Чужой готовый geode-файл не устанавливается и не нужен.
+Independent Geometry Dash Geode mod for GD Steam 2.2091 / Geode 6.0.0 /
+Windows x64.
 
-## Как работает новый проходчик
+The current codebase is maintained directly in this repository. Open
+**Settings → AutoGDLevels** in the game's main menu.
 
-1. Читает уже загруженную Geometry Dash карту: объекты, геометрию, группы и триггеры.
-2. Строит достижимые состояния игрока на физических тиках 240 Гц.
-3. Ищет последовательность нажатий и отпусканий, которая не приводит к смерти.
-4. Проигрывает найденный план через настоящий движок Geometry Dash.
-5. Если физическая модель ошиблась и игрок погиб, берёт реальное состояние незадолго до смерти и пересчитывает оставшийся участок.
-6. Повторяет поиск и проверку, пока не найдёт подтверждённое прохождение или не упрётся в неподдерживаемую механику.
+The experimental controller reads level objects, remembers recent actions and
+updates section-specific jump timings after attempts. It is not yet a complete
+physics-predictive solver and does not guarantee hard-demon clears.
 
-Это не просто обучение на счётчике смертей: алгоритм проверяет будущее до того, как отдаёт план в игру.
+## Learning research
 
-## Использование
+The next learning upgrade is being adapted from the PPO actor-critic training
+method in [GeoDashML](https://github.com/1SS28/GeoDashML), which is MIT licensed.
+Only the reinforcement-learning method is in scope. Its Geode bridge, menus,
+socket server, platform-specific integration, environment and full solver are
+not being imported into AutoGD.
 
-Открой уровень и нажми **Play**. В меню AutoGD выбери **Solve**. После успешного поиска AutoGD воспроизведёт подтверждённый план.
-
-## Совместимость и ограничения
-
-Целевая версия — Geometry Dash Steam 2.2091 и Geode 6.0.0 на Windows x64. Решатель использует механику upstream-проекта и предупреждает об объектах/механиках, которые не умеет моделировать. Platformer не поддерживается.
-
-## Безопасность
-
-Во время автоматического прохождения блокируются достижения, статистика, монеты и рекорды уровня; запись помечается как ввод бота. Обычная ручная игра с неактивным решателем не блокируется.
-
-## Лицензия
-
-Исходный код gdsolver использован по MIT. Полный текст уведомления и разрешения находится в файле LICENSE-gdsolver. Версия исходников закреплена в CMakeLists.txt и загружается на этапе сборки. Готовый чужой мод не используется.
+The intended adaptation is to train a value estimate of future survival and
+an action policy from AutoGD's own observations and attempt outcomes.
