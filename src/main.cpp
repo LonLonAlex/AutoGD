@@ -21,6 +21,7 @@ NeuralPolicy g_policy;
 bool g_policyLoaded = false;
 
 constexpr float DetectionDistance = 360.0f;
+constexpr float ObservationDistance = 720.0f;
 constexpr float FallbackJumpDistance = 68.0f;
 constexpr float NeuralJumpThreshold = 0.54f;
 constexpr int ObservationIntervalFrames = 4;
@@ -147,7 +148,7 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
 
         const auto rect = object->getObjectRect();
         const float distance = rect.getMinX() - playerRect.getMaxX();
-        if (distance < -24.0f || distance > DetectionDistance) continue;
+        if (distance < -24.0f || distance > ObservationDistance) continue;
 
         visible.push_back({object, rect, distance});
     }
@@ -171,11 +172,44 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
         const auto base = GlobalFeatureCount + i * FeaturesPerObject;
         const float rotation = item.object->getRotation() * DegreesToRadians;
         const float objectCenterY = item.rect.origin.y + item.rect.size.height * 0.5f;
-        const float objectType = static_cast<float>(
-            static_cast<unsigned int>(item.object->m_objectType)
-        );
+        const auto type = item.object->m_objectType;
+        const float objectId = static_cast<float>(std::max(item.object->m_objectID, 0));
 
-        state[base + 0] = std::clamp(item.distance / DetectionDistance, -1.0f, 2.0f);
+        const bool isPadOrRing =
+            type == GameObjectType::YellowJumpPad ||
+            type == GameObjectType::PinkJumpPad ||
+            type == GameObjectType::GravityPad ||
+            type == GameObjectType::RedJumpPad ||
+            type == GameObjectType::SpiderPad ||
+            type == GameObjectType::YellowJumpRing ||
+            type == GameObjectType::PinkJumpRing ||
+            type == GameObjectType::GravityRing ||
+            type == GameObjectType::GreenRing ||
+            type == GameObjectType::DropRing ||
+            type == GameObjectType::RedJumpRing ||
+            type == GameObjectType::DashRing ||
+            type == GameObjectType::GravityDashRing ||
+            type == GameObjectType::SpiderOrb ||
+            type == GameObjectType::TeleportOrb;
+        const bool isPortal =
+            type == GameObjectType::InverseGravityPortal ||
+            type == GameObjectType::NormalGravityPortal ||
+            type == GameObjectType::GravityTogglePortal ||
+            type == GameObjectType::CubePortal ||
+            type == GameObjectType::ShipPortal ||
+            type == GameObjectType::BallPortal ||
+            type == GameObjectType::UfoPortal ||
+            type == GameObjectType::WavePortal ||
+            type == GameObjectType::RobotPortal ||
+            type == GameObjectType::SpiderPortal ||
+            type == GameObjectType::SwingPortal ||
+            type == GameObjectType::DualPortal ||
+            type == GameObjectType::SoloPortal ||
+            type == GameObjectType::RegularSizePortal ||
+            type == GameObjectType::MiniSizePortal ||
+            type == GameObjectType::TeleportPortal;
+
+        state[base + 0] = std::clamp(item.distance / ObservationDistance, -1.0f, 2.0f);
         state[base + 1] = std::clamp(
             (objectCenterY - player->getPositionY()) / 240.0f,
             -2.0f,
@@ -185,8 +219,12 @@ State observeLevel(PlayerObject* player, CCArray* objects, float nearestHazardDi
         state[base + 3] = std::clamp(std::abs(item.rect.size.height) / 100.0f, 0.0f, 3.0f);
         state[base + 4] = std::sin(rotation);
         state[base + 5] = std::cos(rotation);
-        state[base + 6] = std::clamp(objectType / 64.0f, 0.0f, 2.0f);
-        state[base + 7] = isHazard(item.object->m_objectType) ? 1.0f : 0.0f;
+        state[base + 6] = std::clamp(objectId / 5000.0f, 0.0f, 3.0f);
+        state[base + 7] = isHazard(type) ? 1.0f : 0.0f;
+        state[base + 8] = type == GameObjectType::Solid ? 1.0f : 0.0f;
+        state[base + 9] = type == GameObjectType::Slope ? 1.0f : 0.0f;
+        state[base + 10] = isPadOrRing ? 1.0f : 0.0f;
+        state[base + 11] = isPortal ? 1.0f : 0.0f;
     }
 
     return state;
