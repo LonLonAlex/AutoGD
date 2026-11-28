@@ -3,19 +3,52 @@ from __future__ import annotations
 """AutoGD IPC adapter around the original GeoDashML PPO implementation."""
 
 import argparse
+import importlib.util
 import os
 import struct
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Geode packages files listed under resources.files into one resource
+# directory (without preserving their source subdirectories). In a source
+# checkout the files remain under gdrl/. Load both layouts as the same
+# qualified package so the upstream ppo.py relative import stays untouched.
+_RESOURCE_DIR = Path(__file__).resolve().parent
 
-# These are the original, vendored upstream implementations.
-from gdrl.policy import ActorCritic
-from gdrl.ppo import PPO, RolloutBuffer
+
+def _load_upstream_module(module_name: str, filename: str):
+    package = sys.modules.get("gdrl")
+    if package is None:
+        package = types.ModuleType("gdrl")
+        package.__path__ = [str(_RESOURCE_DIR)]
+        sys.modules["gdrl"] = package
+
+    module_path = _RESOURCE_DIR / filename
+    if not module_path.is_file():
+        module_path = _RESOURCE_DIR / "gdrl" / filename
+    if not module_path.is_file():
+        raise FileNotFoundError(f"missing vendored GeoDashML source: {module_path}")
+
+    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load GeoDashML module {module_name} from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    setattr(package, module_name.rsplit(".", 1)[-1], module)
+    return module
+
+
+# Original GeoDashML files, loaded from the flattened installed mod resources.
+_policy_module = _load_upstream_module("gdrl.policy", "policy.py")
+_ppo_module = _load_upstream_module("gdrl.ppo", "ppo.py")
+ActorCritic = _policy_module.ActorCritic
+PPO = _ppo_module.PPO
+RolloutBuffer = _ppo_module.RolloutBuffer
 
 OBS_DIM = 336
 N_ACTIONS = 2

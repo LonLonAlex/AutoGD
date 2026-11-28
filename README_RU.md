@@ -11,7 +11,9 @@ settings UI remain in this repository.
 
 The actual learning source files from
 [1SS28/GeoDashML](https://github.com/1SS28/GeoDashML) are included unchanged
-under their MIT license:
+under their MIT license. Geode places listed resource files in the mod resource
+folder; the worker loads the original modules by qualified names from their
+adjacent files, keeping the upstream relative import intact:
 
 - `resources/python/gdrl/policy.py`: original PyTorch `ActorCritic`,
   separate actor/critic networks, action sampling and checkpoint support.

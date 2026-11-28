@@ -16,7 +16,6 @@
   "resources": {
     "files": [
       "resources/python/autogd_worker.py",
-      "resources/python/gdrl/__init__.py",
       "resources/python/gdrl/policy.py",
       "resources/python/gdrl/ppo.py",
       "resources/python/GeoDashML-LICENSE.txt",
