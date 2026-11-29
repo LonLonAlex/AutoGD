@@ -5,11 +5,14 @@
 #include <Geode/ui/Popup.hpp>
 
 #include "NeuralPolicy.hpp"
+#include "GDsolverRoute.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -19,6 +22,7 @@ namespace autogd {
 
 NeuroEvolutionPolicy g_policy;
 TimingOptimizer g_timing;
+GDsolverRoute g_dpRoute;
 bool g_policyLoaded = false;
 
 constexpr float DetectionDistance = 420.0f;
@@ -46,6 +50,8 @@ bool autoPlayEnabled() {
 bool learningEnabled() {
     return Mod::get()->getSavedValue<bool>("learn-from-attempts", true);
 }
+
+bool dpRouteEnabled() { return Mod::get()->getSavedValue<bool>("learn-from-attempts", true); }
 
 bool showStatusEnabled() {
     return Mod::get()->getSavedValue<bool>("show-status", true);
@@ -404,6 +410,91 @@ GameObject* findNearestHazard(
         return *it;
     }
     return nullptr;
+}
+
+
+// AutoGD exports only static cube geometry for the first DP integration step.
+// Triggers, moving groups and non-cube mechanics are refused instead of being
+// approximated and presented as a verified solution.
+bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& reason) {
+    if (!objects) {
+        reason = "Level object list is unavailable";
+        return false;
+    }
+
+    std::ostringstream out;
+    out << std::setprecision(9);
+    out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\\n";
+
+    std::size_t written = 0;
+    for (auto* object : CCArrayExt<GameObject*>(objects)) {
+        if (!object) continue;
+
+        const bool solid = object->m_objectType == GameObjectType::Solid;
+        const bool hazard = isHazard(object->m_objectType);
+        const int rawType = static_cast<int>(object->m_objectType);
+        const bool decoration = rawType == 7;
+        if (!solid && !hazard && !decoration) {
+            reason = fmt::format(
+                "Level contains unsupported gameplay object type {} (ID {})",
+                rawType, object->m_objectID
+            );
+            return false;
+        }
+        if ((solid || hazard) && object->m_groupCount > 0) {
+            reason = "Level contains moving/group-controlled collision geometry";
+            return false;
+        }
+
+        const auto rect = object->getObjectRect();
+        const int solverType = solid ? 1 : (hazard ? 2 : 7);
+        out << object->m_objectID << ','
+            << solverType << ','
+            << (rect.origin.x + rect.size.width * 0.5f) << ','
+            << (rect.origin.y + rect.size.height * 0.5f) << ','
+            << std::fabs(rect.size.width) << ','
+            << std::fabs(rect.size.height) << ','
+            << object->m_groupCount << ','
+            << object->m_uniqueID << ','
+            << object->m_objectRadius << ','
+            << object->getRotation()
+            << ",0,0,0,0,0,"
+            << object->m_width << ','
+            << object->m_height << '\\n';
+        ++written;
+    }
+
+    if (written == 0) {
+        reason = "No supported level geometry was found";
+        return false;
+    }
+
+    csv = out.str();
+    const auto stats = dpcore::statsFromCsv(csv);
+    if (!stats.ok || !stats.unsupported.empty()) {
+        reason = stats.unsupported.empty() ? "GDsolver rejected the level data" : stats.unsupported;
+        return false;
+    }
+    return true;
+}
+
+std::string makeDPStartArg(
+    PlayerObject* player,
+    float& startX,
+    float& dxPerTick
+) {
+    const float speed = std::clamp(static_cast<float>(player->m_playerSpeed), 0.45f, 2.0f);
+    dxPerTick = 1.29825f * (speed / 0.9f);
+    // GDsolver's initial state is the state immediately before tick 1.
+    startX = player->getPositionX() - dxPerTick;
+    const float y = player->getPositionY();
+    const float vy = static_cast<float>(player->m_yVelocity);
+    const int flip = player->m_isUpsideDown ? 1 : 0;
+    const int mini = player->getScaleX() < 0.9f ? 1 : 0;
+    return fmt::format(
+        "0,{:.9f},{:.9f},{:.9f},0,1,0,{},{},0,0,0,0,0,{:.9f}",
+        startX, y, vy, flip, mini, speed
+    );
 }
 
 } // namespace autogd
