@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstdio>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -49,6 +50,7 @@ public:
                                 startArg = std::move(startArg)]() mutable {
             try {
                 dpcore::cancel(false);
+                std::remove(planPath.c_str());
                 const std::vector<std::string> args{
                     "--out", planPath,
                     "--start", startArg
@@ -60,6 +62,7 @@ public:
                 if (rc == 0 && outcome.verdict == dpcore::OutcomeSolved &&
                     !outcome.horizonCut) {
                     std::ifstream input(planPath);
+                    const bool planOpened = input.is_open();
                     std::string line;
                     int previousMask = 0;
                     while (std::getline(input, line)) {
@@ -78,7 +81,7 @@ public:
                             previousMask = currentMask;
                         }
                     }
-                    if (!input.bad() && !edges.empty()) {
+                    if (planOpened && !input.bad()) {
                         {
                             std::lock_guard<std::mutex> resultGuard(m_mutex);
                             m_edges = std::move(edges);
@@ -86,7 +89,7 @@ public:
                         m_status.store(Status::Ready, std::memory_order_release);
                         return;
                     }
-                    m_error = "DP returned a solved result but no readable input plan";
+                    m_error = "DP returned a solved result but did not write a readable input plan";
                 } else if (!outcome.unsupported.empty()) {
                     m_error = "Unsupported level: " + outcome.unsupported;
                 } else {
