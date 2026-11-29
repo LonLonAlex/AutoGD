@@ -1,9 +1,9 @@
-# AutoGD 0.7.0
+# AutoGD 0.8.0
 
 AutoGD is a native C++ Geode mod for Geometry Dash Steam 2.2091 and Geode 6.0.0 on Windows x64.
 
-It observes level objects and controls the cube and robot. Its training system uses C++ NEAT neuroevolution from MultiNEAT2: genomes are evaluated in complete level attempts, then selected and evolved across generations. The learned population is saved by the mod.
+The primary autopilot now uses the GDsolver reachability-DP core. It searches a route on a worker thread and feeds the resulting button edges at Geometry Dash's 240 Hz processCommands boundary. The plan is then replayed visibly in the actual game at normal speed and is rejected if the live player dies.
 
-Open Settings → AutoGDLevels to control the autopilot, attempt training and in-game statistics.
+The first DP integration supports only static classic-cube levels. Portals, triggers, moving/grouped collision geometry and other unsupported objects are refused. This is an experimental first integration, not the full GDsolver repair loop.
 
-The controller remains experimental and is not yet designed for ship, UFO, ball, wave, spider, swing or platformer modes.
+Open Settings → AutoGDLevels. The AutoGD UI and its existing toggles remain; the “Learn from attempts” switch is now labelled “GDsolver DP route”. Turning that option off retains the previous native MultiNEAT/timing controller as an experimental fallback.
