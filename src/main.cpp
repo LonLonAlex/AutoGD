@@ -456,7 +456,7 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
         }
 
         const auto rect = object->getObjectRect();
-        const int solverType = solid ? 1 : (hazard ? 2 : 7);
+        const int solverType = solid ? 0 : (hazard ? 2 : 7);
         out << object->m_objectID << ','
             << solverType << ','
             << (rect.origin.x + rect.size.width * 0.5f) << ','
@@ -945,6 +945,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             autogd::dpRouteEnabled() && fields->dpReplayStarted &&
             autogd::g_dpRoute.status() == autogd::GDsolverRoute::Status::Ready;
         autogd::g_dpReplayActive = false;
+        if (autogd::g_dpButtonHeld) {
+            this->handleButton(false, 1, true);
+            autogd::g_dpButtonHeld = false;
+        }
         autogd::g_dpTick = 0;
         autogd::g_dpInputIndex = 0;
         PlayLayer::resetLevel();
