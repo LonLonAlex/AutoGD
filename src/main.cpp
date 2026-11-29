@@ -153,13 +153,20 @@ State observeLevel(
     std::array<ObservedObject, ObservationObjectCount> visible{};
     std::size_t count = 0;
 
-    // The object cache is already sorted by X. Only read nearby objects,
-    // avoiding a full level scan and per-decision allocation/sort.
-    for (auto* object : objects) {
+    // The object cache is already sorted by X. Binary-search the first
+    // object near the player, then inspect only the next 24 visible objects.
+    const float firstVisibleX = playerRect.getMaxX() - 24.0f;
+    auto first = std::lower_bound(
+        objects.begin(), objects.end(), firstVisibleX,
+        [](GameObject* object, float x) {
+            return object->getObjectRect().getMinX() < x;
+        }
+    );
+    for (auto it = first; it != objects.end(); ++it) {
+        auto* object = *it;
         if (!object) continue;
         const auto rect = object->getObjectRect();
         const float distance = rect.getMinX() - playerRect.getMaxX();
-        if (distance < -24.0f) continue;
         if (distance > ObservationDistance) break;
         if (count == ObservationObjectCount) break;
         visible[count++] = {object, rect, distance};
@@ -294,12 +301,20 @@ std::uint64_t patternSignature(
 
     std::array<ObservedObject, 16> future{};
     std::size_t count = 0;
-    // The cached objects are X-sorted, so the next section can be collected
-    // without scanning the whole level or sorting a temporary vector.
-    for (auto* object : objects) {
+    // Search directly to the target's right edge, then inspect only its
+    // upcoming neighborhood.
+    const float targetRight = targetRect.getMaxX();
+    auto first = std::lower_bound(
+        objects.begin(), objects.end(), targetRight,
+        [](GameObject* object, float x) {
+            return object->getObjectRect().getMinX() < x;
+        }
+    );
+    for (auto it = first; it != objects.end(); ++it) {
+        auto* object = *it;
         if (!object || object->m_uniqueID == target->m_uniqueID) continue;
         const auto rect = object->getObjectRect();
-        const float dx = rect.getMinX() - targetRect.getMaxX();
+        const float dx = rect.getMinX() - targetRight;
         if (dx <= 0.0f) continue;
         if (dx > 1600.0f) break;
         if (count == future.size()) break;
