@@ -22,7 +22,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.13-test";
+constexpr char const* kVersion = "0.9.14-test";
 
 GDsolverRoute g_route;
 
@@ -72,8 +72,9 @@ constexpr std::size_t kOfficialLevelCount =
 struct OfficialBatchScan {
     bool active = false;
     bool advancePending = false;
-    // True only while replacing one PlayLayer with the next scan target.
-    bool changingLevels = false;
+    // Exact outgoing PlayLayer for the next automatic scene transition.
+    // The pointer is cleared by that layer's onQuit, not by the incoming layer's first update.
+    PlayLayer* transitionFrom = nullptr;
     std::size_t index = 0;
     std::size_t passed = 0;
     std::size_t noRoute = 0;
@@ -185,9 +186,6 @@ void launchBatchLevel() {
 
     g_batchScan.levelStartedAt = std::chrono::steady_clock::now();
     GameManager::sharedState()->m_sceneEnum = 3;
-    // The old PlayLayer's onQuit is called as a normal part of replaceScene.
-    // Mark this as an expected scan transition so it does not abort the report.
-    g_batchScan.changingLevels = true;
     CCDirector::sharedDirector()->replaceScene(scene);
 }
 
@@ -563,7 +561,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.13 TEST | Official-level diagnostics",
+            "AutoGD 0.9.14 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -720,9 +718,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         this->ensureStatusLabel();
 
-        if (autogd::g_batchScan.active && autogd::g_batchScan.changingLevels) {
-            autogd::g_batchScan.changingLevels = false;
-            log::info("AutoGD official scan: entered {}", autogd::currentBatchLevelLabel());
+        if (autogd::g_batchScan.active) {
+            log::debug("AutoGD official scan active at {}", autogd::currentBatchLevelLabel());
         }
 
         if (autogd::g_batchScan.active && m_player1 && !fields->batchPracticeEnabled) {
@@ -825,8 +822,17 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             fields->searchStartedAt = std::chrono::steady_clock::now();
             fields->lastLoadingSecond = -1;
 
+            log::info("AutoGD: {} starting GDsolver; objects={}",
+                      autogd::g_batchScan.active
+                          ? autogd::currentBatchLevelLabel()
+                          : "single-level run",
+                      m_objects->count());
+
             if (!autogd::g_route.start(csv, outputPath, startArg)) {
-                fields->failureReason = "Could not start route search";
+                fields->failureReason = fmt::format(
+                    "Could not start route search (solver status {})",
+                    static_cast<int>(autogd::g_route.status())
+                );
                 autogd::g_lastFailureReason = fields->failureReason;
                 fields->failureReported = true;
                 this->hideLoadingScreen();
@@ -835,6 +841,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
 
             fields->searchStarted = true;
+            log::info("AutoGD: {} GDsolver worker started",
+                      autogd::g_batchScan.active
+                          ? autogd::currentBatchLevelLabel()
+                          : "single-level run");
             this->updateStatusText();
             return;
         }
@@ -975,22 +985,38 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     void onQuit() {
         auto* fields = m_fields.self();
         this->hideLoadingScreen();
-        if (autogd::g_batchScan.active && !autogd::g_batchScan.changingLevels) {
+        const bool expectedBatchTransition =
+            autogd::g_batchScan.active && autogd::g_batchScan.transitionFrom == this;
+
+        if (autogd::g_batchScan.active && !expectedBatchTransition) {
             autogd::writeBatchRow("ABORTED", "User exited the level during the official scan",
                                   getCurrentPercent(), autogd::g_replayTick);
             autogd::g_batchScan.active = false;
             autogd::g_batchScan.advancePending = false;
-            autogd::g_batchScan.changingLevels = false;
+            autogd::g_batchScan.transitionFrom = nullptr;
             if (autogd::g_batchScan.report.is_open())
                 autogd::g_batchScan.report.close();
         }
+
+        if (expectedBatchTransition) {
+            log::info("AutoGD official scan: leaving current PlayLayer for {}",
+                      autogd::currentBatchLevelLabel());
+            autogd::g_batchScan.transitionFrom = nullptr;
+        }
+
         autogd::g_replayActive = false;
         if (autogd::g_replayButtonHeld) {
             this->handleButton(false, 1, true);
             autogd::g_replayButtonHeld = false;
         }
 
-        autogd::g_route.cancelAndReset();
+        // A scene-driven transition must never cancel the next level's solver:
+        // the new PlayLayer may already have reached its first postUpdate.
+        if (!expectedBatchTransition) {
+            autogd::g_route.cancelAndReset();
+        } else {
+            log::info("AutoGD official scan: preserving next-level solver state");
+        }
         autogd::g_replayTick = 0;
         autogd::g_replayInputIndex = 0;
 
@@ -1039,6 +1065,11 @@ private:
         autogd::g_replayTick = 0;
         autogd::g_lastFailureReason.clear();
 
+        // Tie the transition to this exact outgoing PlayLayer. The incoming scene
+        // must not clear this marker before the old layer receives onQuit().
+        autogd::g_batchScan.transitionFrom = this;
+        log::info("AutoGD official scan: switching to {}",
+                  autogd::currentBatchLevelLabel());
         autogd::launchBatchLevel();
     }
 
@@ -1072,7 +1103,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.13-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.14-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
