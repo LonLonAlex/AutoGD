@@ -22,7 +22,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.12-test";
+constexpr char const* kVersion = "0.9.13-test";
 
 GDsolverRoute g_route;
 
@@ -72,6 +72,8 @@ constexpr std::size_t kOfficialLevelCount =
 struct OfficialBatchScan {
     bool active = false;
     bool advancePending = false;
+    // True only while replacing one PlayLayer with the next scan target.
+    bool changingLevels = false;
     std::size_t index = 0;
     std::size_t passed = 0;
     std::size_t noRoute = 0;
@@ -183,6 +185,9 @@ void launchBatchLevel() {
 
     g_batchScan.levelStartedAt = std::chrono::steady_clock::now();
     GameManager::sharedState()->m_sceneEnum = 3;
+    // The old PlayLayer's onQuit is called as a normal part of replaceScene.
+    // Mark this as an expected scan transition so it does not abort the report.
+    g_batchScan.changingLevels = true;
     CCDirector::sharedDirector()->replaceScene(scene);
 }
 
@@ -558,7 +563,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.12 TEST | Official-level diagnostics",
+            "AutoGD 0.9.13 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -714,6 +719,11 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         auto* fields = m_fields.self();
         this->ensureStatusLabel();
+
+        if (autogd::g_batchScan.active && autogd::g_batchScan.changingLevels) {
+            autogd::g_batchScan.changingLevels = false;
+            log::info("AutoGD official scan: entered {}", autogd::currentBatchLevelLabel());
+        }
 
         if (autogd::g_batchScan.active && m_player1 && !fields->batchPracticeEnabled) {
             // Keep the scan from changing official completion records.
@@ -965,11 +975,12 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     void onQuit() {
         auto* fields = m_fields.self();
         this->hideLoadingScreen();
-        if (autogd::g_batchScan.active) {
+        if (autogd::g_batchScan.active && !autogd::g_batchScan.changingLevels) {
             autogd::writeBatchRow("ABORTED", "User exited the level during the official scan",
                                   getCurrentPercent(), autogd::g_replayTick);
             autogd::g_batchScan.active = false;
             autogd::g_batchScan.advancePending = false;
+            autogd::g_batchScan.changingLevels = false;
             if (autogd::g_batchScan.report.is_open())
                 autogd::g_batchScan.report.close();
         }
@@ -1061,7 +1072,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.12-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.13-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
