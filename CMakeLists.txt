@@ -40,7 +40,7 @@ add_library(gdsolver_dpcore STATIC
     ${gdsolver_SOURCE_DIR}/dp/src/dpcore.cpp
 )
 target_include_directories(gdsolver_dpcore PUBLIC
-    ${gdsSolver_SOURCE_DIR}/dp/src
+    ${gdsolver_SOURCE_DIR}/dp/src
 )
 target_compile_features(gdsolver_dpcore PUBLIC cxx_std_17)
 set_target_properties(gdsolver_dpcore PROPERTIES POSITION_INDEPENDENT_CODE ON)
