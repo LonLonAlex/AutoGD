@@ -71,6 +71,9 @@ public:
                 const std::vector<std::string> args{
                     "--out", planPath,
                     "--start", startArg,
+                    // GDsolver's current core only runs its authoritative tick model
+                    // when shadow stepping is explicitly enabled by the caller.
+                    "--shadowstep=all",
                     "--threads", "1"
                 };
                 const int rc = dpcore::solveInProcess(csv, args);

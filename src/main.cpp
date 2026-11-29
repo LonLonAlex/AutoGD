@@ -17,7 +17,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.5";
+constexpr char const* kVersion = "0.9.6";
 
 GDsolverRoute g_route;
 
@@ -357,7 +357,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.5 | Automatic level control",
+            "AutoGD 0.9.6 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -677,7 +677,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.5: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.6: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
