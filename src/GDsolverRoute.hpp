@@ -1,0 +1,134 @@
+#pragma once
+
+// AutoGD's native adapter for the GDsolver reachability-DP core.
+// The solver runs on a worker thread; Geometry Dash is never blocked by the search.
+#include <dpcore.hpp>
+
+#include <atomic>
+#include <cstdlib>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace autogd {
+
+struct DPInputEdge {
+    long long tick = 0;
+    bool down = false;
+};
+
+class GDsolverRoute {
+public:
+    enum class Status : int { Idle = 0, Searching = 1, Ready = 2, Failed = 3 };
+
+    GDsolverRoute() = default;
+    GDsolverRoute(const GDsolverRoute&) = delete;
+    GDsolverRoute& operator=(const GDsolverRoute&) = delete;
+
+    ~GDsolverRoute() {
+        if (m_worker.joinable()) {
+            dpcore::cancel(true);
+            m_worker.join();
+        }
+    }
+
+    bool start(std::string csv, std::string planPath, std::string startArg) {
+        std::lock_guard<std::mutex> guard(m_mutex);
+        if (m_status.load(std::memory_order_acquire) != Status::Idle) return false;
+        if (m_worker.joinable()) m_worker.join();
+
+        m_status.store(Status::Searching, std::memory_order_release);
+        m_error.clear();
+        m_edges.clear();
+
+        m_worker = std::thread([this, csv = std::move(csv),
+                                planPath = std::move(planPath),
+                                startArg = std::move(startArg)]() mutable {
+            try {
+                dpcore::cancel(false);
+                const std::vector<std::string> args{
+                    "--out", planPath,
+                    "--start", startArg
+                };
+                const int rc = dpcore::solveInProcess(csv, args);
+                const auto outcome = dpcore::outcome();
+
+                std::vector<DPInputEdge> edges;
+                if (rc == 0 && outcome.verdict == dpcore::OutcomeSolved &&
+                    !outcome.horizonCut) {
+                    std::ifstream input(planPath);
+                    std::string line;
+                    int previousMask = 0;
+                    while (std::getline(input, line)) {
+                        if (line.rfind("input=", 0) != 0) continue;
+                        const auto comma = line.find(',', 6);
+                        if (comma == std::string::npos) continue;
+                        char* endTick = nullptr;
+                        char* endMask = nullptr;
+                        const auto tick = std::strtoll(line.c_str() + 6, &endTick, 10);
+                        const auto mask = std::strtol(line.c_str() + comma + 1, &endMask, 10);
+                        if (endTick != line.c_str() + comma || endMask == line.c_str() + comma + 1)
+                            continue;
+                        const int currentMask = static_cast<int>(mask) & 1;
+                        if (currentMask != previousMask) {
+                            edges.push_back({tick, currentMask != 0});
+                            previousMask = currentMask;
+                        }
+                    }
+                    if (!input.bad() && !edges.empty()) {
+                        {
+                            std::lock_guard<std::mutex> resultGuard(m_mutex);
+                            m_edges = std::move(edges);
+                        }
+                        m_status.store(Status::Ready, std::memory_order_release);
+                        return;
+                    }
+                    m_error = "DP returned a solved result but no readable input plan";
+                } else if (!outcome.unsupported.empty()) {
+                    m_error = "Unsupported level: " + outcome.unsupported;
+                } else {
+                    m_error = "DP did not find a complete route (verdict " +
+                        std::to_string(outcome.verdict) + ", code " +
+                        std::to_string(rc) + ")";
+                }
+            } catch (const std::exception& e) {
+                m_error = e.what();
+            } catch (...) {
+                m_error = "Unknown GDsolver error";
+            }
+            m_status.store(Status::Failed, std::memory_order_release);
+        });
+        return true;
+    }
+
+    Status status() const {
+        return m_status.load(std::memory_order_acquire);
+    }
+
+    const std::vector<DPInputEdge>& edges() const {
+        return m_edges;
+    }
+
+    const std::string& error() const {
+        return m_error;
+    }
+
+    void joinIfFinished() {
+        if (status() != Status::Searching && m_worker.joinable()) {
+            std::lock_guard<std::mutex> guard(m_mutex);
+            if (m_worker.joinable()) m_worker.join();
+        }
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::thread m_worker;
+    std::atomic<Status> m_status{Status::Idle};
+    std::vector<DPInputEdge> m_edges;
+    std::string m_error;
+};
+
+} // namespace autogd
