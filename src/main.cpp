@@ -17,6 +17,8 @@ using namespace geode::prelude;
 
 namespace autogd {
 
+constexpr char const* kVersion = "0.9.4";
+
 GDsolverRoute g_route;
 
 bool g_replayActive = false;
@@ -107,13 +109,21 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
     out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\n";
 
     std::size_t written = 0;
+    std::size_t ignoredLegacyBackgroundTriggers = 0;
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
         if (!object || object == antiCheatSpike) continue;
 
         const int type = static_cast<int>(object->m_objectType);
         const int objectId = object->m_objectID;
 
-        // Pure decoration, collectibles and color-only triggers do not
+        // Explicit first-pass handling for the exact object that exposed the
+        // 0.9.3 regression report. Keep it ahead of all generic modifier logic.
+        if (type == 20 && objectId == 29) {
+            ++ignoredLegacyBackgroundTriggers;
+            continue;
+        }
+
+        // Other color-only triggers and harmless decorative objects do not
         // affect route reachability.
         if (type == 7 || type == 22 || type == 31 ||
             (type == 20 && isColorOnlyTriggerId(objectId))) {
@@ -141,8 +151,8 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
             !supportedPortal && !supportedPad && !supportedOrb && !speedPortal) {
             if (type == 20) {
                 reason = fmt::format(
-                    "Unsupported trigger/modifier ID {} (object type {})",
-                    objectId, type
+                    "AutoGD {}: Unsupported trigger/modifier ID {} (object type {})",
+                    kVersion, objectId, type
                 );
             } else if (type == 28 || type == 46) {
                 reason = fmt::format(
@@ -213,6 +223,14 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
             << object->m_width << ','
             << object->m_height << '\n';
         ++written;
+    }
+
+    if (ignoredLegacyBackgroundTriggers > 0) {
+        log::info(
+            "AutoGD {}: skipped {} legacy BG color trigger(s) (type 20, ID 29)",
+            kVersion,
+            ignoredLegacyBackgroundTriggers
+        );
     }
 
     if (written == 0) {
@@ -300,7 +318,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "Automatic level control",
+            "AutoGD 0.9.4 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -620,7 +638,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.4: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -656,7 +674,8 @@ private:
             detail = autogd::wrapStatusText(fields->failureReason, 42);
 
         fields->status->setString(fmt::format(
-            "AutoGD: {} | {}{}",
+            "AutoGD {}: {} | {}{}",
+            autogd::kVersion,
             enabled ? "ON" : "OFF",
             state,
             detail.empty() ? "" : fmt::format("\n{}", detail)

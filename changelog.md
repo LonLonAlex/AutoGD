@@ -1,4 +1,8 @@
-# AutoGD 0.9.3
+* Add an explicit early skip for modifier ID 29 / object type 20 and log when it is encountered.
+* Show the loaded AutoGD version in the HUD and popup to identify the actual binary.
+* Prefix unsupported-trigger diagnostics with the build version.
+
+# AutoGD 0.9.4
 
  * Ignore legacy and current color-only triggers (including ID 29 BG color) during route export.
  * Continue rejecting unknown gameplay modifiers and triggers.
