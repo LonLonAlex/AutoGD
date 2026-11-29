@@ -1,5 +1,8 @@
 #include <Geode/Geode.hpp>
 #include <Geode/binding/ButtonSprite.hpp>
+#include <Geode/binding/FLAlertLayer.hpp>
+#include <Geode/binding/GameLevelManager.hpp>
+#include <Geode/binding/GameManager.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -10,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -18,7 +22,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.10";
+constexpr char const* kVersion = "0.9.11-test";
 
 GDsolverRoute g_route;
 
@@ -28,6 +32,190 @@ bool g_replayButtonHeld = false;
 std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
 std::string g_lastFailureReason;
+
+struct OfficialLevelEntry {
+    int id;
+    char const* name;
+};
+
+// Base Geometry Dash's 22 main levels, The Challenge, and the four official Tower levels.
+constexpr OfficialLevelEntry kOfficialLevels[] = {
+    {1, "Stereo Madness"},
+    {2, "Back On Track"},
+    {3, "Polargeist"},
+    {4, "Dry Out"},
+    {5, "Base After Base"},
+    {6, "Cant Let Go"},
+    {7, "Jumper"},
+    {8, "Time Machine"},
+    {9, "Cycles"},
+    {10, "xStep"},
+    {11, "Clutterfunk"},
+    {12, "Theory of Everything"},
+    {13, "Electroman Adventures"},
+    {14, "Clubstep"},
+    {15, "Electrodynamix"},
+    {16, "Hexagon Force"},
+    {17, "Blast Processing"},
+    {18, "Theory of Everything 2"},
+    {19, "Geometrical Dominator"},
+    {20, "Deadlocked"},
+    {21, "Fingerdash"},
+    {22, "Dash"},
+    {3001, "The Challenge"},
+    {5001, "The Tower"},
+    {5002, "The Sewers"},
+    {5003, "The Cellar"},
+    {5004, "The Secret Hollow"}
+};
+
+constexpr std::size_t kOfficialLevelCount =
+    sizeof(kOfficialLevels) / sizeof(kOfficialLevels[0]);
+
+struct OfficialBatchScan {
+    bool active = false;
+    bool advancePending = false;
+    std::size_t index = 0;
+    std::size_t passed = 0;
+    std::size_t noRoute = 0;
+    std::size_t unavailable = 0;
+    std::size_t replayFailed = 0;
+    std::size_t timedOut = 0;
+    std::size_t loadFailed = 0;
+    std::ofstream report;
+    std::string reportPath;
+    std::chrono::steady_clock::time_point levelStartedAt{};
+};
+
+OfficialBatchScan g_batchScan;
+
+std::string csvEscape(const std::string& value) {
+    std::string result = "\"";
+    for (char c : value) {
+        if (c == '\"') result += "\"\"";
+        else result += c;
+    }
+    result += "\"";
+    return result;
+}
+
+void writeBatchRow(const char* result, const std::string& details,
+                   float percent = 0.0f, long long tick = 0) {
+    if (!g_batchScan.report.is_open() ||
+        g_batchScan.index >= kOfficialLevelCount) return;
+
+    const auto& level = kOfficialLevels[g_batchScan.index];
+    g_batchScan.report << level.id << ','
+        << csvEscape(level.name) << ','
+        << result << ','
+        << std::fixed << std::setprecision(1) << percent << ','
+        << tick << ','
+        << csvEscape(details) << '\\n';
+    g_batchScan.report.flush();
+
+    const std::string outcome = result;
+    if (outcome == "PASSED") ++g_batchScan.passed;
+    else if (outcome == "NO_ROUTE") ++g_batchScan.noRoute;
+    else if (outcome == "UNAVAILABLE") ++g_batchScan.unavailable;
+    else if (outcome == "REPLAY_FAILED") ++g_batchScan.replayFailed;
+    else if (outcome == "TIMEOUT") ++g_batchScan.timedOut;
+    else if (outcome == "LOAD_ERROR") ++g_batchScan.loadFailed;
+}
+
+std::string currentBatchLevelLabel() {
+    if (!g_batchScan.active || g_batchScan.index >= kOfficialLevelCount)
+        return {};
+    const auto& level = kOfficialLevels[g_batchScan.index];
+    return fmt::format("LEVEL {}/{}: {}", g_batchScan.index + 1,
+                       kOfficialLevelCount, level.name);
+}
+
+void finishBatchScan() {
+    if (g_batchScan.report.is_open()) {
+        g_batchScan.report.flush();
+        g_batchScan.report.close();
+    }
+
+    const auto reportPath = g_batchScan.reportPath;
+    const auto passed = g_batchScan.passed;
+    const auto noRoute = g_batchScan.noRoute;
+    const auto unavailable = g_batchScan.unavailable;
+    const auto replayFailed = g_batchScan.replayFailed;
+    const auto timedOut = g_batchScan.timedOut;
+    const auto loadFailed = g_batchScan.loadFailed;
+    g_batchScan.active = false;
+    g_batchScan.advancePending = false;
+
+    const auto message = fmt::format(
+        "Official-level scan finished.\\n\\n"
+        "Passed: {}\\nNo route: {}\\nUnavailable: {}\\n"
+        "Replay failed: {}\\nTimed out: {}\\nLoad errors: {}\\n\\n"
+        "Report: {}",
+        passed, noRoute, unavailable, replayFailed, timedOut, loadFailed,
+        reportPath
+    );
+    log::info("AutoGD official scan complete: {}", message);
+    FLAlertLayer::create("AutoGD diagnostic scan", message.c_str(), "OK")->show();
+}
+
+void launchBatchLevel() {
+    if (!g_batchScan.active) return;
+
+    if (g_batchScan.index >= kOfficialLevelCount) {
+        finishBatchScan();
+        return;
+    }
+
+    const auto& entry = kOfficialLevels[g_batchScan.index];
+    auto* manager = GameLevelManager::sharedState();
+    auto* level = manager ? manager->getMainLevel(entry.id, false) : nullptr;
+    if (!level) {
+        writeBatchRow("LOAD_ERROR", "GameLevelManager returned no official level");
+        ++g_batchScan.index;
+        launchBatchLevel();
+        return;
+    }
+
+    auto* scene = PlayLayer::scene(level, false);
+    if (!scene) {
+        writeBatchRow("LOAD_ERROR", "PlayLayer::scene returned null");
+        ++g_batchScan.index;
+        launchBatchLevel();
+        return;
+    }
+
+    g_batchScan.levelStartedAt = std::chrono::steady_clock::now();
+    GameManager::sharedState()->m_sceneEnum = 3;
+    CCDirector::sharedDirector()->replaceScene(scene);
+}
+
+bool startOfficialBatchScan() {
+    if (g_batchScan.active) return false;
+
+    g_route.cancelAndReset();
+    g_replayActive = false;
+    g_replayInjecting = false;
+    g_replayButtonHeld = false;
+    g_replayInputIndex = 0;
+    g_replayTick = 0;
+    g_lastFailureReason.clear();
+
+    g_batchScan = OfficialBatchScan{};
+    g_batchScan.reportPath =
+        (Mod::get()->getPersistentDir() / "autogd-official-level-scan.csv").string();
+    g_batchScan.report.open(g_batchScan.reportPath, std::ios::out | std::ios::trunc);
+    if (!g_batchScan.report.is_open()) {
+        FLAlertLayer::create("AutoGD", "Could not create the diagnostic report file.", "OK")->show();
+        return false;
+    }
+
+    g_batchScan.report << "level_id,level_name,result,percent,tick,details\\n";
+    g_batchScan.report.flush();
+    g_batchScan.active = true;
+    Mod::get()->setSavedValue<bool>("auto-play", true);
+    launchBatchLevel();
+    return true;
+}
 
 std::string wrapStatusText(const std::string& source, std::size_t lineWidth) {
     std::istringstream words(source);
@@ -367,29 +555,47 @@ protected:
     }
 
     bool init() {
-        if (!Popup::init(350.0f, 215.0f)) return false;
+        if (!Popup::init(370.0f, 245.0f)) return false;
 
         this->setTitle("AutoGDLevels");
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.10 | Automatic level control",
+            "AutoGD 0.9.11 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
-        description->setPosition({175.0f, 166.0f});
+        description->setPosition({185.0f, 195.0f});
         m_mainLayer->addChild(description);
 
-        this->addToggle("Autopilot", "auto-play", true, 119.0f);
-        this->addToggle("Show in-game stats", "show-status", true, 73.0f);
+        this->addToggle("Autopilot", "auto-play", true, 150.0f);
+        this->addToggle("Show in-game stats", "show-status", true, 108.0f);
+
+        auto* scanSprite = ButtonSprite::create(
+            "SCAN ALL OFFICIAL LEVELS", 190, true, "goldFont.fnt", "GJ_button_01.png", 28, 0.55f
+        );
+        if (scanSprite) {
+            auto* scanButton = CCMenuItemSpriteExtra::create(
+                scanSprite, this, menu_selector(AutoGDLevelsPopup::onStartOfficialScan)
+            );
+            if (scanButton) {
+                scanButton->setPosition({185.0f, 55.0f});
+                m_buttonMenu->addChild(scanButton);
+            }
+        }
 
         m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_statsLabel->setScale(0.36f);
         m_statsLabel->setAnchorPoint({0.0f, 0.5f});
-        m_statsLabel->setPosition({18.0f, 30.0f});
+        m_statsLabel->setPosition({18.0f, 20.0f});
         m_mainLayer->addChild(m_statsLabel);
         this->refreshStats();
         return true;
+    }
+
+    void onStartOfficialScan(CCObject*) {
+        if (autogd::g_batchScan.active) return;
+        autogd::startOfficialBatchScan();
     }
 
     void onToggle(CCObject* sender) {
@@ -502,6 +708,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         bool replayCompleted = false;
         bool planFailedInGame = false;
         bool failureReported = false;
+        bool batchPracticeEnabled = false;
         std::string failureReason;
         int statusCounter = 0;
     };
@@ -510,25 +717,68 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         PlayLayer::postUpdate(dt);
         auto* fields = m_fields.self();
         this->ensureStatusLabel();
+
+        if (autogd::g_batchScan.active && m_player1 && !fields->batchPracticeEnabled) {
+            // Keep the scan from changing official completion records.
+            if (!m_isPracticeMode) this->togglePracticeMode(true);
+            fields->batchPracticeEnabled = true;
+        }
+
+        if (autogd::g_batchScan.active && !autogd::g_batchScan.advancePending) {
+            const auto elapsed = std::chrono::steady_clock::now() -
+                autogd::g_batchScan.levelStartedAt;
+            if (elapsed > std::chrono::seconds(120)) {
+                this->finishBatchTest(
+                    fields, "TIMEOUT",
+                    "Per-level safety timeout after 120 seconds"
+                );
+                return;
+            }
+        }
+
         this->updateStatusText();
 
         if (!m_player1 || !m_objects) return;
 
         if (!autogd::autoPlayEnabled()) {
+            if (autogd::g_batchScan.active) {
+                autogd::writeBatchRow("ABORTED", "Autopilot was disabled during scan");
+                autogd::g_batchScan.active = false;
+                if (autogd::g_batchScan.report.is_open())
+                    autogd::g_batchScan.report.close();
+            }
             this->stopAutomation(fields);
             return;
         }
 
-        if (fields->replayCompleted || fields->planFailedInGame ||
-            fields->failureReported) return;
+        if (autogd::g_batchScan.advancePending) return;
+
+        if (fields->replayCompleted) {
+            if (autogd::g_batchScan.active)
+                this->finishBatchTest(fields, "PASSED", "Route replay reached 100 percent");
+            return;
+        }
+        if (fields->planFailedInGame) {
+            if (autogd::g_batchScan.active)
+                this->finishBatchTest(fields, "REPLAY_FAILED", fields->failureReason);
+            return;
+        }
+        if (fields->failureReported) {
+            if (autogd::g_batchScan.active)
+                this->finishBatchTest(fields, "UNAVAILABLE", fields->failureReason);
+            return;
+        }
 
         autogd::g_route.joinIfFinished();
         const auto status = autogd::g_route.status();
 
         if (status == autogd::GDsolverRoute::Status::Idle && !fields->searchStarted) {
+            const auto batchLabel = autogd::currentBatchLevelLabel();
             this->showLoadingScreen(
-                "PREPARING LEVEL",
-                "CHECKING GAME MODE AND READING LEVEL OBJECTS"
+                autogd::g_batchScan.active ? "OFFICIAL LEVEL SCAN" : "PREPARING LEVEL",
+                autogd::g_batchScan.active
+                    ? batchLabel.c_str()
+                    : "CHECKING GAME MODE AND READING LEVEL OBJECTS"
             );
 
             if (m_isPlatformer || m_player1->m_isShip || m_player1->m_isBird ||
@@ -709,6 +959,14 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     void onQuit() {
         auto* fields = m_fields.self();
         this->hideLoadingScreen();
+        if (autogd::g_batchScan.active) {
+            autogd::writeBatchRow("ABORTED", "User exited the level during the official scan",
+                                  getCurrentPercent(), autogd::g_replayTick);
+            autogd::g_batchScan.active = false;
+            autogd::g_batchScan.advancePending = false;
+            if (autogd::g_batchScan.report.is_open())
+                autogd::g_batchScan.report.close();
+        }
         autogd::g_replayActive = false;
         if (autogd::g_replayButtonHeld) {
             this->handleButton(false, 1, true);
@@ -728,6 +986,43 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     }
 
 private:
+    void finishBatchTest(Fields* fields, const char* result, const std::string& details) {
+        if (!autogd::g_batchScan.active || autogd::g_batchScan.advancePending) return;
+
+        autogd::writeBatchRow(result, details, getCurrentPercent(), autogd::g_replayTick);
+        autogd::g_batchScan.advancePending = true;
+        this->hideLoadingScreen();
+
+        autogd::g_replayActive = false;
+        if (autogd::g_replayButtonHeld) {
+            this->handleButton(false, 1, true);
+            autogd::g_replayButtonHeld = false;
+        }
+
+        this->runAction(CCSequence::create(
+            CCDelayTime::create(0.25f),
+            CCCallFunc::create(this, callfunc_selector(AutoGDPlayLayer::advanceBatchScan)),
+            nullptr
+        ));
+    }
+
+    void advanceBatchScan() {
+        if (!autogd::g_batchScan.active || !autogd::g_batchScan.advancePending) return;
+
+        autogd::g_batchScan.advancePending = false;
+        ++autogd::g_batchScan.index;
+
+        autogd::g_route.cancelAndReset();
+        autogd::g_replayActive = false;
+        autogd::g_replayInjecting = false;
+        autogd::g_replayButtonHeld = false;
+        autogd::g_replayInputIndex = 0;
+        autogd::g_replayTick = 0;
+        autogd::g_lastFailureReason.clear();
+
+        autogd::launchBatchLevel();
+    }
+
     void stopAutomation(Fields* fields) {
         this->hideLoadingScreen();
         autogd::g_replayActive = false;
@@ -758,7 +1053,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.10: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.11-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -894,12 +1189,19 @@ private:
         if (fields->failureReported || fields->planFailedInGame)
             detail = autogd::wrapStatusText(fields->failureReason, 42);
 
+        const auto batchPrefix = autogd::g_batchScan.active
+            ? fmt::format("SCAN {}/{} {} | ",
+                autogd::g_batchScan.index + 1,
+                autogd::kOfficialLevelCount,
+                autogd::kOfficialLevels[autogd::g_batchScan.index].name)
+            : std::string{};
         fields->status->setString(fmt::format(
-            "AutoGD {}: {} | {}{}",
+            "{}AutoGD {}: {} | {}{}",
+            batchPrefix,
             autogd::kVersion,
             enabled ? "ON" : "OFF",
             state,
-            detail.empty() ? "" : fmt::format("\n{}", detail)
+            detail.empty() ? "" : fmt::format("\\n{}", detail)
         ).c_str());
     }
 };

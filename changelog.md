@@ -1,3 +1,10 @@
+# AutoGD 0.9.11 test
+
+- Добавлен пакетный диагностический прогон всех 27 официальных уровней Geometry Dash: 22 основных, The Challenge и четыре уровня Башни.
+- Тестер автоматически переключает уровни, запускает обычный экспорт геометрии, поиск маршрута и live-воспроизведение.
+- Результаты с ID уровня, категорией ошибки, процентом и деталями сохраняются в autogd-official-level-scan.csv.
+- Тест проходит в Practice Mode и ограничен 120 секундами на уровень.
+
 # AutoGD 0.9.10
 
 * Ignore Geometry Dash's internal anti-cheat spike in replay-death diagnostics. The original destroyPlayer call is still forwarded unchanged.
