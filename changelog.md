@@ -1,3 +1,10 @@
+# AutoGD 0.9.7
+
+* Show a fullscreen black preparation screen while the level is exported and GDsolver searches.
+* Display the current stage and real elapsed search time instead of leaving only a small “SEARCHING” HUD label.
+* Automatically remove the screen as soon as a complete route is ready, immediately before restarting the level for live playback.
+* Remove the screen and return to the normal HUD if the mode, level data, or route is unavailable.
+
 # AutoGD 0.9.6
 
 * Pass the required `--shadowstep=all` option to GDsolver.
