@@ -18,7 +18,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.7";
+constexpr char const* kVersion = "0.9.8";
 
 GDsolverRoute g_route;
 
@@ -358,7 +358,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.7 | Automatic level control",
+            "AutoGD 0.9.8 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -478,6 +478,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         Ref<CCLabelBMFont> loadingHeading;
         Ref<CCLabelBMFont> loadingMessage;
         Ref<CCLabelBMFont> loadingTimer;
+        Ref<CCLabelBMFont> loadingProgress;
         bool loadingScreenVisible = false;
         std::chrono::steady_clock::time_point searchStartedAt{};
         long long lastLoadingSecond = -1;
@@ -705,7 +706,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.7: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.8: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -736,6 +737,7 @@ private:
             auto* heading = CCLabelBMFont::create("AUTOGD", "bigFont.fnt");
             auto* message = CCLabelBMFont::create("", "bigFont.fnt");
             auto* timer = CCLabelBMFont::create("SEARCH TIME: 0 SEC", "chatFont.fnt");
+            auto* progress = CCLabelBMFont::create("TICKS: 0 | ACTIVE STATES: 0", "chatFont.fnt");
             if (heading) {
                 heading->setAnchorPoint({0.5f, 0.5f});
                 heading->setScale(0.95f);
@@ -756,6 +758,13 @@ private:
                 timer->setPosition({winSize.width * 0.5f, winSize.height * 0.40f});
                 background->addChild(timer, 1);
                 fields->loadingTimer = timer;
+            }
+            if (progress) {
+                progress->setAnchorPoint({0.5f, 0.5f});
+                progress->setScale(0.52f);
+                progress->setPosition({winSize.width * 0.5f, winSize.height * 0.31f});
+                background->addChild(progress, 1);
+                fields->loadingProgress = progress;
             }
         }
 
@@ -791,6 +800,23 @@ private:
         fields->loadingTimer->setString(
             fmt::format("SEARCH TIME: {} SEC", elapsed).c_str()
         );
+
+        const auto progress = autogd::g_route.progress();
+        if (fields->loadingProgress) {
+            if (progress.running) {
+                const auto ticksDone = std::max<long long>(0, progress.tick - progress.from);
+                const auto ticksTotal = std::max<long long>(0, progress.horizon - progress.from);
+                fields->loadingProgress->setString(
+                    ticksTotal > 0
+                        ? fmt::format("TICKS: {} / {} | ACTIVE STATES: {}",
+                                      ticksDone, ticksTotal, progress.alive).c_str()
+                        : fmt::format("TICK: {} | ACTIVE STATES: {}",
+                                      progress.tick, progress.alive).c_str()
+                );
+            } else {
+                fields->loadingProgress->setString("STARTING SOLVER...");
+            }
+        }
     }
 
     void updateStatusText() {

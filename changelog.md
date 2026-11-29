@@ -1,4 +1,9 @@
-# AutoGD 0.9.7
+# AutoGD 0.9.8
+
+* Match the original GDsolver base search settings: 8 worker threads, cap 2000, ship quantization 0.25/1, groupfire, and a 125-state cap ladder.
+* The cap ladder begins with a smaller frontier and widens only when necessary instead of running an unbounded one-thread search.
+* Show live GDsolver tick and active-state counts on the preparation screen, in addition to elapsed time.
+
 
 * Show a fullscreen black preparation screen while the level is exported and GDsolver searches.
 * Display the current stage and real elapsed search time instead of leaving only a small “SEARCHING” HUD label.

@@ -71,10 +71,17 @@ public:
                 const std::vector<std::string> args{
                     "--out", planPath,
                     "--start", startArg,
-                    // GDsolver's current core only runs its authoritative tick model
-                    // when shadow stepping is explicitly enabled by the caller.
-                    "--shadowstep=all",
-                    "--threads", "1"
+                    // Match the current original GDsolver mod's measured base profile:
+                    // 8 workers, a bounded 2,000-state frontier, and its 125-state
+                    // cap ladder. The ladder widens only when the narrow pass needs it.
+                    "--cap", "2000",
+                    "--shipyq", "0.25",
+                    "--shipvq", "1",
+                    "--threads", "8",
+                    "--capladder", "125",
+                    "--groupfire",
+                    // The current core requires explicit shadow stepping.
+                    "--shadowstep=all"
                 };
                 const int rc = dpcore::solveInProcess(csv, args);
                 const auto outcome = dpcore::outcome();
@@ -157,6 +164,11 @@ public:
 
     const std::string& error() const {
         return m_error;
+    }
+
+    // The core publishes this snapshot specifically for polling from another thread.
+    dpcore::SolveProgress progress() const {
+        return dpcore::progress();
     }
 
     void joinIfFinished() {
