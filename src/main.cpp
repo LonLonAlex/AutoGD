@@ -25,6 +25,13 @@ TimingOptimizer g_timing;
 GDsolverRoute g_dpRoute;
 bool g_policyLoaded = false;
 
+// GDsolver replays its plan at the game's own 240 Hz processCommands boundary,
+// not from render-frame callbacks. This preserves edge timing at 60/120/240 FPS.
+bool g_dpReplayActive = false;
+bool g_dpButtonHeld = false;
+std::size_t g_dpInputIndex = 0;
+long long g_dpTick = 0;
+
 constexpr float DetectionDistance = 420.0f;
 constexpr float ObservationDistance = 1800.0f;
 constexpr float FallbackJumpDistance = 68.0f;
@@ -501,6 +508,39 @@ std::string makeDPStartArg(
 
 } // namespace autogd
 
+// Inject planned press/release edges at Geometry Dash's own physics-step
+// boundary. GDsolver's plan uses 240 Hz tick indices, not render-frame indices.
+class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        auto* activeLayer = PlayLayer::get();
+        const bool isActivePlayLayer =
+            activeLayer && static_cast<GJBaseGameLayer*>(activeLayer) == this;
+
+        if (autogd::g_dpReplayActive && isActivePlayLayer) {
+            if (!autogd::autoPlayEnabled()) {
+                autogd::g_dpReplayActive = false;
+                if (autogd::g_dpButtonHeld) {
+                    this->handleButton(false, 1, true);
+                    autogd::g_dpButtonHeld = false;
+                }
+            } else {
+                const auto& edges = autogd::g_dpRoute.edges();
+                while (autogd::g_dpInputIndex < edges.size() &&
+                       edges[autogd::g_dpInputIndex].tick <= autogd::g_dpTick) {
+                    const bool down = edges[autogd::g_dpInputIndex].down;
+                    this->handleButton(down, 1, true);
+                    autogd::g_dpButtonHeld = down;
+                    ++autogd::g_dpInputIndex;
+                }
+            }
+        }
+
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+        if (autogd::g_dpReplayActive && isActivePlayLayer)
+            ++autogd::g_dpTick;
+    }
+};
+
 class AutoGDLevelsPopup : public Popup {
 protected:
     CCLabelBMFont* m_statsLabel = nullptr;
@@ -690,9 +730,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         bool dpReplayCompleted = false;
         bool dpPlanFailedInGame = false;
         bool dpFailureReported = false;
-        std::size_t dpInputIndex = 0;
-        float dpStartX = -1.29825f;
-        float dpDxPerTick = 1.29825f;
         std::string dpFailureText;
     };
 
@@ -877,9 +914,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             if (autogd::dpRouteEnabled() && fields->dpReplayStarted) {
                 fields->dpPlanFailedInGame = true;
                 fields->dpReplayStarted = false;
-                if (fields->buttonHeldByAuto) {
+                autogd::g_dpReplayActive = false;
+                if (autogd::g_dpButtonHeld) {
                     this->handleButton(false, 1, true);
-                    fields->buttonHeldByAuto = false;
+                    autogd::g_dpButtonHeld = false;
                 }
                 log::warn(
                     "AutoGD: GDsolver plan did not survive live replay ({:.2f}%); it will not be marked as a clear",
@@ -903,11 +941,23 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
         fields->releaseFramesRemaining = 0;
         this->clearTarget();
+        const bool restartDpPlan =
+            autogd::dpRouteEnabled() && fields->dpReplayStarted &&
+            autogd::g_dpRoute.status() == autogd::GDsolverRoute::Status::Ready;
+        autogd::g_dpReplayActive = false;
+        autogd::g_dpTick = 0;
+        autogd::g_dpInputIndex = 0;
         PlayLayer::resetLevel();
+        if (restartDpPlan) autogd::g_dpReplayActive = true;
     }
 
     void onQuit() {
         auto* fields = m_fields.self();
+        autogd::g_dpReplayActive = false;
+        if (autogd::g_dpButtonHeld) {
+            this->handleButton(false, 1, true);
+            autogd::g_dpButtonHeld = false;
+        }
         if (fields->buttonHeldByAuto) {
             this->handleButton(false, 1, true);
             fields->buttonHeldByAuto = false;
@@ -925,16 +975,12 @@ private:
         auto* fields = m_fields.self();
         using RouteStatus = autogd::GDsolverRoute::Status;
 
-        auto status = autogd::g_dpRoute.status();
         autogd::g_dpRoute.joinIfFinished();
-        status = autogd::g_dpRoute.status();
+        const auto status = autogd::g_dpRoute.status();
 
         if (fields->dpPlanFailedInGame || fields->dpReplayCompleted ||
             fields->dpFailureReported) return;
 
-        // Search from the true beginning of a supported static cube level.
-        // The player may run/die while the worker searches; the accepted plan
-        // is replayed visibly from the start afterwards.
         if (status == RouteStatus::Idle && !fields->dpSearchStarted) {
             if (m_player1->m_isShip || m_player1->m_isBird ||
                 m_player1->m_isBall || m_player1->m_isDart ||
@@ -955,10 +1001,9 @@ private:
                 return;
             }
 
-            // GDsolver's cube defaults: normal size, normal gravity, floor at
-            // y=105, no held input, standard 0.9 speed.
-            fields->dpStartX = -1.29825f;
-            fields->dpDxPerTick = 1.29825f;
+            // Solve the level from GDsolver's measured default cube state.
+            // Static-only geometry is required: portals, triggers and moving
+            // groups are rejected by the exporter above.
             const std::string startArg =
                 "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
             const auto outputPath = (Mod::get()->getPersistentDir() /
@@ -992,16 +1037,20 @@ private:
         if (status != RouteStatus::Ready) return;
 
         if (!fields->dpReplayStarted) {
-            if (fields->buttonHeldByAuto) {
+            if (autogd::g_dpButtonHeld) {
                 this->handleButton(false, 1, true);
-                fields->buttonHeldByAuto = false;
+                autogd::g_dpButtonHeld = false;
             }
 
-            // Reset the real level and play the plan at ordinary game speed.
+            // Reset the real level and inject the exact edge schedule from
+            // processCommands, once before each 240 Hz physics tick.
+            autogd::g_dpReplayActive = false;
+            autogd::g_dpInputIndex = 0;
+            autogd::g_dpTick = 0;
             PlayLayer::resetLevel();
             fields->releaseFramesRemaining = 0;
-            fields->dpInputIndex = 0;
             fields->dpReplayStarted = true;
+            autogd::g_dpReplayActive = true;
             log::info(
                 "AutoGD: visibly replaying GDsolver plan ({} input edges)",
                 autogd::g_dpRoute.edges().size()
@@ -1011,25 +1060,11 @@ private:
 
         if (m_player1->m_isDead) return;
 
-        const auto& edges = autogd::g_dpRoute.edges();
-        const float dx = std::max(fields->dpDxPerTick, 0.01f);
-        const auto tick = static_cast<long long>(std::max(
-            0.0f,
-            std::floor((m_player1->getPositionX() - fields->dpStartX) / dx + 0.001f)
-        ));
-
-        while (fields->dpInputIndex < edges.size() &&
-               edges[fields->dpInputIndex].tick <= tick) {
-            const bool down = edges[fields->dpInputIndex].down;
-            this->handleButton(down, 1, true);
-            fields->buttonHeldByAuto = down;
-            ++fields->dpInputIndex;
-        }
-
         if (getCurrentPercent() >= 100.0f) {
-            if (fields->buttonHeldByAuto) {
+            autogd::g_dpReplayActive = false;
+            if (autogd::g_dpButtonHeld) {
                 this->handleButton(false, 1, true);
-                fields->buttonHeldByAuto = false;
+                autogd::g_dpButtonHeld = false;
             }
             fields->dpReplayCompleted = true;
             log::info("AutoGD: GDsolver plan reached 100% in the live game");
