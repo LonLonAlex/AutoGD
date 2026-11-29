@@ -17,7 +17,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.4";
+constexpr char const* kVersion = "0.9.5";
 
 GDsolverRoute g_route;
 
@@ -72,6 +72,21 @@ bool isSpeedModifierId(int id) {
     return id == 200 || id == 201 || id == 202 || id == 203 || id == 1334;
 }
 
+// Enter-effect modifiers only select the visual effect used when entering/exiting
+// a section. In GD 2.2091, updateActiveEnterEffect stores these in the enter/exit
+// channel maps; they do not alter collision geometry or player movement.
+// IDs 22-28 are the basic effects (27 = SmallToBig), 55-59 are variants.
+bool isEnterEffectTriggerId(int id) {
+    switch (id) {
+        case 22: case 23: case 24: case 25:
+        case 26: case 27: case 28:
+        case 55: case 56: case 57: case 58: case 59:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Legacy and current color triggers only alter visual channels. They do not
 // change player physics or collision geometry, so the route planner can ignore
 // these rows safely. Other unknown modifiers are still rejected below.
@@ -110,21 +125,31 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
 
     std::size_t written = 0;
     std::size_t ignoredLegacyBackgroundTriggers = 0;
+    std::size_t ignoredSmallToBigEnterEffects = 0;
+    std::size_t ignoredOtherEnterEffects = 0;
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
         if (!object || object == antiCheatSpike) continue;
 
         const int type = static_cast<int>(object->m_objectType);
         const int objectId = object->m_objectID;
 
-        // Explicit first-pass handling for the exact object that exposed the
-        // 0.9.3 regression report. Keep it ahead of all generic modifier logic.
-        if (type == 20 && objectId == 29) {
-            ++ignoredLegacyBackgroundTriggers;
+        // Explicitly ignore ID 27: GD names it SmallToBigEnterEffect. It
+        // selects a visual enter/exit transition and has no collision/physics
+        // effect, so it must not make an otherwise solvable level unavailable.
+        if (type == 20 && objectId == 27) {
+            ++ignoredSmallToBigEnterEffects;
             continue;
         }
 
-        // Other color-only triggers and harmless decorative objects do not
-        // affect route reachability.
+        // The remaining enter-effect variants (IDs 22-28 and 55-59) are also
+        // visual-only channel settings, not gameplay modifiers.
+        if (type == 20 && isEnterEffectTriggerId(objectId)) {
+            ++ignoredOtherEnterEffects;
+            continue;
+        }
+
+        // Color-only triggers and harmless decorative objects do not affect
+        // route reachability.
         if (type == 7 || type == 22 || type == 31 ||
             (type == 20 && isColorOnlyTriggerId(objectId))) {
             continue;
@@ -232,6 +257,20 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
             ignoredLegacyBackgroundTriggers
         );
     }
+    if (ignoredSmallToBigEnterEffects > 0) {
+        log::info(
+            "AutoGD {}: skipped {} SmallToBig enter-effect trigger(s) (type 20, ID 27)",
+            kVersion,
+            ignoredSmallToBigEnterEffects
+        );
+    }
+    if (ignoredOtherEnterEffects > 0) {
+        log::info(
+            "AutoGD {}: skipped {} other visual enter-effect trigger(s)",
+            kVersion,
+            ignoredOtherEnterEffects
+        );
+    }
 
     if (written == 0) {
         reason = "No supported level geometry was found";
@@ -318,7 +357,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.4 | Automatic level control",
+            "AutoGD 0.9.5 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -638,7 +677,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.4: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.5: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
