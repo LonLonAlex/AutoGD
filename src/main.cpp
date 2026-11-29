@@ -587,17 +587,18 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         this->confirmPassedTarget();
 
         if (!autogd::autoPlayEnabled()) return;
-        autogd::g_policy.beginAttempt(autogd::learningEnabled());
-        autogd::g_policy.recordProgress(getCurrentPercent());
 
         // Cube uses a one-tick click; Robot can use learned variable press
         // lengths. Continuous flight modes still need a separate flight
-        // controller, so do not feed them cube-style taps.
+        // controller, so do not start or score a training attempt for them.
         if (m_isPlatformer || m_player1->m_isShip || m_player1->m_isBird ||
             m_player1->m_isBall || m_player1->m_isDart ||
             m_player1->m_isSpider || m_player1->m_isSwing) {
             return;
         }
+
+        autogd::g_policy.beginAttempt(autogd::learningEnabled());
+        autogd::g_policy.recordProgress(getCurrentPercent());
 
         float nearestDistance = std::numeric_limits<float>::max();
         auto* nearest = autogd::findNearestHazard(
