@@ -22,7 +22,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.11-test";
+constexpr char const* kVersion = "0.9.12-test";
 
 GDsolverRoute g_route;
 
@@ -53,13 +53,10 @@ constexpr OfficialLevelEntry kOfficialLevels[] = {
     {11, "Clutterfunk"},
     {12, "Theory of Everything"},
     {13, "Electroman Adventures"},
-    {14, "Clubstep"},
     {15, "Electrodynamix"},
     {16, "Hexagon Force"},
     {17, "Blast Processing"},
-    {18, "Theory of Everything 2"},
     {19, "Geometrical Dominator"},
-    {20, "Deadlocked"},
     {21, "Fingerdash"},
     {22, "Dash"},
     {3001, "The Challenge"},
@@ -561,7 +558,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.11 TEST | Official-level diagnostics",
+            "AutoGD 0.9.12 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -1064,7 +1061,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.11-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.12-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
