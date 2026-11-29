@@ -11,26 +11,11 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build AutoGD for Windows x64
+    name: Build native C++ AutoGD for Windows x64
     runs-on: windows-latest
     steps:
       - name: Checkout AutoGD source
         uses: actions/checkout@v4
-
-      - name: Validate bundled GeoDashML Python sources
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Check Python syntax
-        run: python -m py_compile resources/python/autogd_worker.py resources/python/gdrl/policy.py resources/python/gdrl/ppo.py resources/python/test_worker.py
-
-      - name: Install GeoDashML runtime test dependencies
-        run: python -m pip install numpy torch
-
-      - name: Smoke-test original GeoDashML PPO update and checkpoint resume
-        working-directory: resources/python
-        run: python test_worker.py
 
       - name: Build with the official Geode build action
         id: build

@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "developer": "AutoGD Project",
-  "description": "AutoGD autopilot using the original GeoDashML PPO training source.",
+  "description": "AutoGD autopilot with native C++ NEAT neuroevolution training.",
   "tags": [
     "gameplay",
     "utility",
@@ -15,11 +15,7 @@
   ],
   "resources": {
     "files": [
-      "resources/python/autogd_worker.py",
-      "resources/python/gdrl/policy.py",
-      "resources/python/gdrl/ppo.py",
-      "resources/python/GeoDashML-LICENSE.txt",
-      "resources/python/README_RU.txt"
+      "resources/MultiNEAT-LICENSE.txt"
     ]
   }
 }

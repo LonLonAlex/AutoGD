@@ -1,28 +1,27 @@
 #pragma once
-
 #include <Geode/loader/Mod.hpp>
 #include <Geode/utils/file.hpp>
-
+#include "Genome.h"
+#include "NeuralNetwork.h"
+#include "Parameters.h"
+#include "Population.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <limits>
+#include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
-
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <Windows.h>
-#endif
 
 using namespace geode::prelude;
 
 namespace autogd {
-
 inline constexpr std::size_t ObservationObjectCount = 24;
 inline constexpr std::size_t FeaturesPerObject = 12;
 inline constexpr std::size_t GlobalFeatureCount = 16;
@@ -30,7 +29,6 @@ inline constexpr std::size_t ActionHistoryCount = 8;
 inline constexpr std::size_t FeaturesPerAction = 4;
 inline constexpr std::size_t ActionHistoryFeatureCount =
     ActionHistoryCount * FeaturesPerAction;
-
 using State = std::array<float,
     GlobalFeatureCount + ActionHistoryFeatureCount +
     ObservationObjectCount * FeaturesPerObject>;
@@ -42,435 +40,383 @@ struct ActionMemory {
     float outcome = 0.0f;
 };
 
-struct PolicyDecision {
-    int action = 0;
-    float oldLogProbability = 0.0f;
-    float value = 0.0f;
-    float jumpProbability = 0.5f;
-};
-
-// IPC adapter only. Neural networks, rollout buffer, GAE and PPO update are
-// imported directly from GeoDashML's original Python files.
-class PPOBridge {
+class NeuroEvolutionPolicy {
 public:
-    PPOBridge() = default;
-    PPOBridge(const PPOBridge&) = delete;
-    PPOBridge& operator=(const PPOBridge&) = delete;
-    ~PPOBridge() { shutdown(); }
+    NeuroEvolutionPolicy() = default;
+    NeuroEvolutionPolicy(const NeuroEvolutionPolicy&) = delete;
+    NeuroEvolutionPolicy& operator=(const NeuroEvolutionPolicy&) = delete;
 
     bool load() {
-#if !defined(_WIN32)
-        return false;
-#else
-        if (m_started) return m_process != nullptr;
-        m_started = true;
-
-        const auto resources = geode::Mod::get()->getResourcesDir();
-        const auto workerPath = resources / "autogd_worker.py";
-        const auto checkpointPath =
-            geode::Mod::get()->getPersistentDir() / "autogd-geodashml-ppo.pt";
-        const auto logPath =
-            geode::Mod::get()->getPersistentDir() / "autogd-ppo-python.log";
-
-        SECURITY_ATTRIBUTES sa{};
-        sa.nLength = sizeof(sa);
-        sa.bInheritHandle = TRUE;
-
-        HANDLE childIn = nullptr, parentIn = nullptr;
-        HANDLE parentOut = nullptr, childOut = nullptr;
-        if (!CreatePipe(&childIn, &parentIn, &sa, 0) ||
-            !CreatePipe(&parentOut, &childOut, &sa, 0)) {
-            closeHandle(childIn); closeHandle(parentIn);
-            closeHandle(parentOut); closeHandle(childOut);
-            m_failed = true;
-            log::error("AutoGD PPO: could not create Python pipes");
-            return false;
-        }
-        SetHandleInformation(parentIn, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(parentOut, HANDLE_FLAG_INHERIT, 0);
-
-        const auto errorLogWide = toWide(logPath.string());
-        HANDLE errorLog = CreateFileW(
-            errorLogWide.c_str(), FILE_APPEND_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL, nullptr
-        );
-
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = childIn;
-        si.hStdOutput = childOut;
-        si.hStdError = errorLog != INVALID_HANDLE_VALUE ? errorLog : childOut;
-
-        PROCESS_INFORMATION pi{};
-        const auto worker = toWide(workerPath.string());
-        const auto checkpoint = toWide(checkpointPath.string());
-        const auto cwd = toWide(resources.string());
-
-        const std::array<std::wstring, 3> pythonLaunchers = {
-            L"py.exe -3.13 -u",
-            L"py.exe -3 -u",
-            L"python.exe -u"
-        };
-
-        bool launched = false;
-        for (const auto& launcher : pythonLaunchers) {
-            std::wstring command =
-                launcher + L" \"" + worker +
-                L"\" --checkpoint \"" + checkpoint + L"\"";
-            std::vector<wchar_t> writable(command.begin(), command.end());
-            writable.push_back(L'\0');
-
-            if (CreateProcessW(
-                nullptr, writable.data(), nullptr, nullptr, TRUE,
-                CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi
-            )) {
-                launched = true;
-                break;
+        if (m_loaded) return m_ready;
+        m_loaded = true;
+        try {
+            const auto path = geode::Mod::get()->getPersistentDir() /
+                "autogd-multineat-population-v1.state";
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec) && !ec) {
+                try {
+                    m_population = std::make_unique<NEAT::Population>(path.string());
+                    log::info("AutoGD NEAT: restored generation {}, {} genomes",
+                        m_population->GetGeneration(), m_population->NumGenomes());
+                } catch (const std::exception& e) {
+                    log::error("AutoGD NEAT checkpoint load failed: {}", e.what());
+                }
             }
-        }
-
-        closeHandle(childIn);
-        closeHandle(childOut);
-        if (errorLog != INVALID_HANDLE_VALUE) closeHandle(errorLog);
-
-        if (!launched) {
-            closeHandle(parentIn);
-            closeHandle(parentOut);
+            if (!m_population) createPopulation();
+            loadStats();
+            m_attempts = std::max<std::uint64_t>(m_attempts,
+                m_population->m_NumEvaluations);
+            m_population->m_NumEvaluations = static_cast<unsigned int>(
+                std::min<std::uint64_t>(m_attempts,
+                    std::numeric_limits<unsigned int>::max()));
+            m_ready = true;
+            return true;
+        } catch (const std::exception& e) {
             m_failed = true;
-            log::error(
-                "AutoGD PPO: Python launch failed; install Python + numpy + torch"
-            );
+            log::error("AutoGD NEAT initialization failed: {}", e.what());
+            return false;
+        } catch (...) {
+            m_failed = true;
+            log::error("AutoGD NEAT initialization failed");
             return false;
         }
-
-        m_stdin = parentIn;
-        m_stdout = parentOut;
-        m_process = pi.hProcess;
-        closeHandle(pi.hThread);
-        log::info("AutoGD PPO: original GeoDashML worker launched");
-        return true;
-#endif
     }
 
-    bool runtimeReady() {
-#if defined(_WIN32)
-        return pollHandshake();
-#else
-        return false;
-#endif
+    bool beginAttempt(bool train = true) {
+        if (!load() || m_attemptActive) return m_attemptActive;
+        try {
+            if (!selectGenome(train)) return false;
+            auto& genome = m_population->AccessGenomeByID(m_currentGenomeId);
+            genome.BuildPhenotype(m_network);
+            m_network.Flush();
+            m_activationSteps = std::clamp(
+                static_cast<unsigned int>(genome.GetDepth()) + 1u, 2u, 16u);
+            m_attemptProgress = 0.0f;
+            m_attemptFrames = 0;
+            m_attemptPassedObstacles = 0;
+            m_lastProbability = 0.5f;
+            m_attemptLearning = train;
+            m_attemptActive = true;
+            log::info("AutoGD NEAT: genome {} selected (generation {}, {})",
+                m_currentGenomeId, m_population->GetGeneration(),
+                train ? "training" : "inference");
+            return true;
+        } catch (const std::exception& e) {
+            m_failed = true;
+            log::error("AutoGD NEAT attempt start failed: {}", e.what());
+            return false;
+        }
     }
 
-    bool runtimeFailed() const { return m_failed; }
-
-    PolicyDecision chooseAction(const State& state, bool explore) {
-        PolicyDecision fallback{};
-#if defined(_WIN32)
-        if (!pollHandshake()) return fallback;
-
-        const std::uint8_t type = MsgAct;
-        const std::uint8_t flags = explore ? 1u : 0u;
-        if (!writeExact(m_stdin, &type, sizeof(type)) ||
-            !writeExact(m_stdin, &flags, sizeof(flags)) ||
-            !writeExact(m_stdin, state.data(),
-                static_cast<DWORD>(sizeof(float) * state.size()))) {
-            fail("failed to send observation");
-            return fallback;
-        }
-
-        WorkerResponse response{};
-        if (!readExact(m_stdout, &response, sizeof(response)) ||
-            response.type != RespAct || response.status != 0) {
-            fail("invalid action response from Python worker");
-            return fallback;
-        }
-        updateStats(response);
-        return {
-            std::clamp(response.action, 0, 1),
-            response.logProbability,
-            response.value,
-            std::clamp(response.jumpProbability, 0.0f, 1.0f)
-        };
-#else
-        (void)state; (void)explore;
-        return fallback;
-#endif
+    void recordProgress(float percent) {
+        if (!m_attemptActive || !std::isfinite(percent)) return;
+        m_attemptProgress = std::max(m_attemptProgress,
+            std::clamp(percent, 0.0f, 100.0f));
+        if (m_attemptFrames < 100000000u) ++m_attemptFrames;
     }
 
-    // Register the exact timing-fallback press as action=1 in the upstream
-    // policy distribution, so stored training data matches executed input.
-    void forceJump(const State& state, bool record) {
-#if defined(_WIN32)
-        if (!pollHandshake()) return;
-        const std::uint8_t type = MsgForce;
-        const std::uint8_t flags = record ? 1u : 0u;
-
-        if (!writeExact(m_stdin, &type, sizeof(type)) ||
-            !writeExact(m_stdin, &flags, sizeof(flags)) ||
-            !writeExact(m_stdin, state.data(),
-                static_cast<DWORD>(sizeof(float) * state.size()))) {
-            fail("failed to record timing-fallback action");
-            return;
+    float predict(const State& state, bool train = true) {
+        if (!m_attemptActive && !beginAttempt(train)) return 0.5f;
+        try {
+            std::vector<double> input;
+            input.reserve(state.size());
+            for (float value : state) {
+                if (!std::isfinite(value)) value = 0.0f;
+                input.push_back(static_cast<double>(
+                    std::clamp(value, -1.0f, 1.0f)));
+            }
+            m_network.InputExact(input);
+            m_network.ActivateSteps(m_activationSteps);
+            const auto output = m_network.Output();
+            if (output.empty() || !std::isfinite(output.front()))
+                return m_lastProbability;
+            ++m_decisions;
+            m_lastProbability = static_cast<float>(
+                std::clamp(output.front(), 0.0, 1.0));
+            return m_lastProbability;
+        } catch (const std::exception& e) {
+            log::error("AutoGD NEAT inference failed: {}", e.what());
+            return m_lastProbability;
         }
-
-        WorkerResponse response{};
-        if (!readExact(m_stdout, &response, sizeof(response)) ||
-            response.type != RespForce || response.status != 0) {
-            fail("invalid forced-action response from Python worker");
-            return;
-        }
-        updateStats(response);
-#else
-        (void)state; (void)record;
-#endif
     }
 
-    // Passing a hazard is a non-terminal transition. Death terminates the
-    // current level attempt in the upstream RolloutBuffer.
-    void finishObstacle(bool survived) {
-#if defined(_WIN32)
-        if (!pollHandshake()) return;
-        const std::uint8_t type = MsgFinish;
-        const std::uint8_t outcome = survived ? 1u : 0u;
-
-        if (!writeExact(m_stdin, &type, sizeof(type)) ||
-            !writeExact(m_stdin, &outcome, sizeof(outcome))) {
-            fail("failed to send obstacle outcome");
-            return;
+    void recordObstacle(bool survived) {
+        if (m_attemptActive && survived) {
+            ++m_attemptPassedObstacles;
+            ++m_totalPassedObstacles;
         }
+    }
 
-        WorkerResponse response{};
-        if (!readExact(m_stdout, &response, sizeof(response)) ||
-            response.type != RespFinish || response.status != 0) {
-            fail("invalid obstacle-outcome response from Python worker");
-            return;
-        }
-        updateStats(response);
-        ++m_unsaved;
-#endif
+    void rememberAction(float distance, int holdFrames,
+                        bool pressed, bool survived) {
+        auto& action = m_history[m_historyHead];
+        action.distance = std::clamp(distance / 1800.0f, 0.0f, 1.5f);
+        action.holdFrames = std::clamp(
+            static_cast<float>(holdFrames) / 30.0f, 0.0f, 1.0f);
+        action.pressed = pressed ? 1.0f : 0.0f;
+        action.outcome = survived ? 1.0f : -1.0f;
+        m_historyHead = (m_historyHead + 1) % ActionHistoryCount;
+        m_historyCount = std::min<std::size_t>(
+            m_historyCount + 1, ActionHistoryCount);
     }
 
     std::array<float, ActionHistoryFeatureCount> historyFeatures() const {
-        std::array<float, ActionHistoryFeatureCount> features{};
+        std::array<float, ActionHistoryFeatureCount> result{};
         const auto first = m_historyCount == ActionHistoryCount ? m_historyHead : 0;
         for (std::size_t i = 0; i < m_historyCount; ++i) {
-            const auto& a = m_history[(first + i) % ActionHistoryCount];
+            const auto& action = m_history[(first + i) % ActionHistoryCount];
             const auto base = i * FeaturesPerAction;
-            features[base + 0] = a.distance;
-            features[base + 1] = a.holdFrames;
-            features[base + 2] = a.pressed;
-            features[base + 3] = a.outcome;
+            result[base + 0] = action.distance;
+            result[base + 1] = action.holdFrames;
+            result[base + 2] = action.pressed;
+            result[base + 3] = action.outcome;
         }
-        return features;
+        return result;
     }
 
-    void rememberAction(float distance, int holdFrames, bool pressed, bool survived) {
-        auto& a = m_history[m_historyHead];
-        a.distance = std::clamp(distance / 1800.0f, 0.0f, 1.5f);
-        a.holdFrames = std::clamp(
-            static_cast<float>(holdFrames) / 30.0f, 0.0f, 1.0f
-        );
-        a.pressed = pressed ? 1.0f : 0.0f;
-        a.outcome = survived ? 1.0f : -1.0f;
-        m_historyHead = (m_historyHead + 1) % ActionHistoryCount;
-        m_historyCount = std::min<std::size_t>(
-            m_historyCount + 1, ActionHistoryCount
-        );
+    bool endAttempt(float percent, bool completedLevel) {
+        if (!m_attemptActive || !m_population) return false;
+        recordProgress(percent);
+        if (!m_attemptLearning) {
+            m_attemptActive = false;
+            m_currentGenomeId = -1;
+            return true;
+        }
+        try {
+            const double fitness =
+                static_cast<double>(m_attemptProgress) * 100.0 +
+                static_cast<double>(m_attemptPassedObstacles) * 0.05 +
+                static_cast<double>(std::min(m_attemptFrames, 36000u)) * 0.0001 +
+                (completedLevel ? 100000.0 : 0.0);
+            auto& genome = m_population->AccessGenomeByID(m_currentGenomeId);
+            genome.SetFitness(fitness);
+            genome.SetEvaluated();
+            ++m_population->m_NumEvaluations;
+            ++m_attempts;
+            if (completedLevel) ++m_successes;
+            else ++m_failures;
+            m_attemptActive = false;
+            m_currentGenomeId = -1;
+
+            if (allGenomesEvaluated()) {
+                m_population->Epoch();
+                log::info("AutoGD NEAT: bred generation {}, best fitness {:.2f}",
+                    m_population->GetGeneration(), m_population->GetBestFitnessEver());
+            }
+            const bool saved = save();
+            log::info("AutoGD NEAT: trial {} ended at {:.2f}%, fitness {:.2f}; "
+                "generation {}, save {}",
+                m_attempts, m_attemptProgress, fitness,
+                m_population->GetGeneration(), saved ? "OK" : "FAILED");
+            return saved;
+        } catch (const std::exception& e) {
+            m_failed = true;
+            log::error("AutoGD NEAT fitness/evolution failed: {}", e.what());
+            return false;
+        }
     }
 
     bool save() {
-#if defined(_WIN32)
-        if (!pollHandshake()) return false;
-        const std::uint8_t type = MsgSave;
-        if (!writeExact(m_stdin, &type, sizeof(type))) return false;
-
-        WorkerResponse response{};
-        if (!readExact(m_stdout, &response, sizeof(response)) ||
-            response.type != RespSave || response.status != 0) {
-            fail("Python PPO checkpoint save failed");
+        if (!m_population) return false;
+        try {
+            const auto state = m_population->Serialize();
+            geode::ByteVector bytes;
+            bytes.reserve(state.size());
+            for (const unsigned char ch : state) bytes.push_back(ch);
+            const auto path = geode::Mod::get()->getPersistentDir() /
+                "autogd-multineat-population-v1.state";
+            if (geode::utils::file::writeBinarySafe(path, bytes).isErr())
+                return false;
+            return saveStats();
+        } catch (const std::exception& e) {
+            log::error("AutoGD NEAT save failed: {}", e.what());
             return false;
         }
-        updateStats(response);
-        m_unsaved = 0;
-        return true;
-#else
-        return false;
-#endif
     }
 
+    bool runtimeReady() const { return m_ready; }
+    bool runtimeFailed() const { return m_failed; }
+    std::uint64_t updateCount() const {
+        return m_population ? m_population->GetGeneration() : 0;
+    }
+    std::uint64_t sampleCount() const { return m_decisions; }
+    std::uint64_t attemptCount() const { return m_attempts; }
     std::uint64_t successCount() const { return m_successes; }
     std::uint64_t failureCount() const { return m_failures; }
-    std::size_t sampleCount() const { return static_cast<std::size_t>(m_decisions); }
-    std::size_t unsavedCount() const { return m_unsaved; }
-    std::uint64_t updateCount() const { return m_updates; }
-    bool ready() const { return m_ready; }
+    std::uint64_t passedObstacleCount() const { return m_totalPassedObstacles; }
 
 private:
-#if defined(_WIN32)
+    static constexpr unsigned int PopulationSize = 24;
 #pragma pack(push, 1)
-    struct WorkerResponse {
-        std::uint8_t type = 0;
-        std::int32_t action = 0;
-        float logProbability = 0.0f;
-        float value = 0.0f;
-        float jumpProbability = 0.5f;
+    struct PersistedStats {
+        std::uint32_t magic = 0x314E4741;
+        std::uint32_t version = 1;
         std::uint64_t decisions = 0;
-        std::uint64_t updates = 0;
+        std::uint64_t attempts = 0;
         std::uint64_t successes = 0;
         std::uint64_t failures = 0;
-        std::uint8_t status = 0;
+        std::uint64_t passedObstacles = 0;
     };
 #pragma pack(pop)
-    static_assert(sizeof(WorkerResponse) == 50);
 
-    static constexpr std::uint8_t MsgAct = 1;
-    static constexpr std::uint8_t MsgFinish = 2;
-    static constexpr std::uint8_t MsgSave = 3;
-    static constexpr std::uint8_t MsgShutdown = 4;
-    static constexpr std::uint8_t MsgForce = 5;
-    static constexpr std::uint8_t RespReady = 0xA0;
-    static constexpr std::uint8_t RespAct = 0xA1;
-    static constexpr std::uint8_t RespFinish = 0xA2;
-    static constexpr std::uint8_t RespSave = 0xA3;
-    static constexpr std::uint8_t RespShutdown = 0xA4;
-    static constexpr std::uint8_t RespForce = 0xA5;
-
-    HANDLE m_stdin = nullptr;
-    HANDLE m_stdout = nullptr;
-    HANDLE m_process = nullptr;
-#endif
-    bool m_started = false;
+    std::unique_ptr<NEAT::Population> m_population;
+    NEAT::NeuralNetwork m_network;
+    int m_currentGenomeId = -1;
+    unsigned int m_activationSteps = 2;
+    bool m_loaded = false;
     bool m_ready = false;
     bool m_failed = false;
+    bool m_attemptActive = false;
+    bool m_attemptLearning = true;
+    float m_attemptProgress = 0.0f;
+    float m_lastProbability = 0.5f;
+    unsigned int m_attemptFrames = 0;
+    std::uint64_t m_attemptPassedObstacles = 0;
+    std::uint64_t m_decisions = 0;
+    std::uint64_t m_attempts = 0;
+    std::uint64_t m_successes = 0;
+    std::uint64_t m_failures = 0;
+    std::uint64_t m_totalPassedObstacles = 0;
     std::array<ActionMemory, ActionHistoryCount> m_history{};
     std::size_t m_historyCount = 0;
     std::size_t m_historyHead = 0;
-    std::size_t m_unsaved = 0;
-    std::uint64_t m_decisions = 0;
-    std::uint64_t m_updates = 0;
-    std::uint64_t m_successes = 0;
-    std::uint64_t m_failures = 0;
 
-#if defined(_WIN32)
-    static std::wstring toWide(const std::string& utf8) {
-        if (utf8.empty()) return {};
-        const int length = MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-            static_cast<int>(utf8.size()), nullptr, 0
-        );
-        if (length <= 0) return {};
-        std::wstring wide(static_cast<std::size_t>(length), L'\0');
-        if (MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
-            static_cast<int>(utf8.size()), wide.data(), length
-        ) != length) {
-            return {};
-        }
-        return wide;
+    void createPopulation() {
+        NEAT::Parameters p;
+        p.ConfigureLegacyV2();
+        p.PopulationSize = PopulationSize;
+        p.Speciation = true;
+        p.DynamicCompatibility = true;
+        p.MinSpecies = 2;
+        p.MaxSpecies = 8;
+        p.SurvivalRate = 0.25;
+        p.CrossoverRate = 0.70;
+        p.MultipointCrossoverRate = 0.55;
+        p.OverallMutationRate = 0.90;
+        p.RouletteWheelSelection = false;
+        p.TruncationSelection = false;
+        p.TournamentSelection = true;
+        p.TournamentSize = 3;
+        p.EliteFraction = 0.08;
+        p.DontUseBiasNeuron = true;
+        p.AllowLoops = false;
+        p.RecurrentProb = 0.0;
+        p.InnovationsForever = true;
+        p.RequireEvaluatedGenomes = true;
+        p.RejectNonFiniteFitness = true;
+        p.MutateAddNeuronProb = 0.03;
+        p.MutateAddLinkProb = 0.15;
+        p.MutateRemLinkProb = 0.0;
+        p.MutateWeightsProb = 0.90;
+        p.MutateWeightsSevereProb = 0.05;
+        p.WeightMutationRate = 0.75;
+        p.WeightReplacementRate = 0.08;
+        p.WeightMutationMaxPower = 0.45;
+        p.WeightReplacementMaxPower = 1.5;
+        p.MaxWeight = 8.0;
+        p.MinWeight = -8.0;
+        p.MaxLinks = 4096;
+        p.MaxNeurons = 512;
+        p.MutateNeuronActivationTypeProb = 0.0;
+        p.ActivationFunction_SignedSigmoid_Prob = 0.0;
+        p.ActivationFunction_UnsignedSigmoid_Prob = 1.0;
+        p.ActivationFunction_Tanh_Prob = 0.0;
+        p.ActivationFunction_TanhCubic_Prob = 0.0;
+        p.ActivationFunction_SignedStep_Prob = 0.0;
+        p.ActivationFunction_UnsignedStep_Prob = 0.0;
+        p.ActivationFunction_SignedGauss_Prob = 0.0;
+        p.ActivationFunction_UnsignedGauss_Prob = 0.0;
+        p.ActivationFunction_Abs_Prob = 0.0;
+        p.ActivationFunction_SignedSine_Prob = 0.0;
+        p.ActivationFunction_UnsignedSine_Prob = 0.0;
+        p.ActivationFunction_Linear_Prob = 0.0;
+        p.ActivationFunction_Relu_Prob = 0.0;
+        p.ActivationFunction_Softplus_Prob = 0.0;
+
+        NEAT::GenomeInitStruct init;
+        init.NumInputs = static_cast<int>(State{}.size());
+        init.NumHidden = 0;
+        init.NumOutputs = 1;
+        init.FS_NEAT = false;
+        init.SeedType = NEAT::PERCEPTRON;
+        init.HiddenActType = NEAT::UNSIGNED_SIGMOID;
+        init.OutputActType = NEAT::UNSIGNED_SIGMOID;
+        NEAT::Genome seed(p, init);
+        const auto seedValue = static_cast<int>(
+            std::chrono::high_resolution_clock::now()
+                .time_since_epoch().count() & 0x7fffffff);
+        m_population = std::make_unique<NEAT::Population>(
+            seed, p, true, 1.0, seedValue);
     }
 
-    static void closeHandle(HANDLE& h) {
-        if (h && h != INVALID_HANDLE_VALUE) {
-            CloseHandle(h);
-            h = nullptr;
-        }
-    }
-
-    static bool writeExact(HANDLE h, const void* data, DWORD size) {
-        const auto* bytes = static_cast<const std::uint8_t*>(data);
-        DWORD total = 0;
-        while (total < size) {
-            DWORD written = 0;
-            if (!WriteFile(h, bytes + total, size - total, &written, nullptr) ||
-                written == 0) return false;
-            total += written;
-        }
-        return true;
-    }
-
-    static bool readExact(HANDLE h, void* data, DWORD size) {
-        auto* bytes = static_cast<std::uint8_t*>(data);
-        DWORD total = 0;
-        while (total < size) {
-            DWORD received = 0;
-            if (!ReadFile(h, bytes + total, size - total, &received, nullptr) ||
-                received == 0) return false;
-            total += received;
-        }
-        return true;
-    }
-
-    bool pollHandshake() {
-        if (m_ready) return true;
-        if (m_failed || !m_process || !m_stdout) return false;
-
-        DWORD available = 0;
-        if (!PeekNamedPipe(m_stdout, nullptr, 0, nullptr, &available, nullptr)) {
-            fail("Python worker pipe closed");
-            return false;
-        }
-        if (available < sizeof(WorkerResponse)) {
-            if (WaitForSingleObject(m_process, 0) == WAIT_OBJECT_0) {
-                fail("Python worker exited before ready; see autogd-ppo-python.log");
+    bool selectGenome(bool train) {
+        if (!m_population || m_population->NumGenomes() == 0) return false;
+        if (train) {
+            for (unsigned int i = 0; i < m_population->NumGenomes(); ++i) {
+                auto& genome = m_population->AccessGenomeByIndex(static_cast<int>(i));
+                if (!genome.IsEvaluated()) {
+                    m_currentGenomeId = genome.GetID();
+                    return true;
+                }
+            }
+            if (allGenomesEvaluated()) {
+                m_population->Epoch();
+                return selectGenome(true);
             }
             return false;
         }
-
-        WorkerResponse response{};
-        if (!readExact(m_stdout, &response, sizeof(response)) ||
-            response.type != RespReady || response.status != 0) {
-            fail("invalid Python worker handshake");
-            return false;
+        NEAT::Genome* best = nullptr;
+        for (unsigned int i = 0; i < m_population->NumGenomes(); ++i) {
+            auto& genome = m_population->AccessGenomeByIndex(static_cast<int>(i));
+            if (genome.IsEvaluated() &&
+                (!best || genome.GetFitness() > best->GetFitness())) best = &genome;
         }
-        updateStats(response);
-        m_ready = true;
-        log::info(
-            "AutoGD PPO: original GeoDashML runtime ready ({} decisions, {} updates)",
-            m_decisions, m_updates
-        );
+        if (!best) best = &m_population->AccessGenomeByIndex(0);
+        m_currentGenomeId = best->GetID();
         return true;
     }
 
-    void updateStats(const WorkerResponse& r) {
-        m_decisions = r.decisions;
-        m_updates = r.updates;
-        m_successes = r.successes;
-        m_failures = r.failures;
+    bool allGenomesEvaluated() const {
+        if (!m_population || m_population->NumGenomes() == 0) return false;
+        for (const auto& species : m_population->m_Species)
+            for (const auto& genome : species.m_Individuals)
+                if (!genome.IsEvaluated()) return false;
+        return true;
     }
 
-    void fail(const char* reason) {
-        if (m_failed) return;
-        m_failed = true;
-        m_ready = false;
-        log::error("AutoGD PPO: {}. See autogd-ppo-python.log", reason);
+    void loadStats() {
+        const auto path = geode::Mod::get()->getPersistentDir() /
+            "autogd-multineat-stats-v1.bin";
+        auto result = geode::utils::file::readBinary(path);
+        if (!result) return;
+        const auto& bytes = result.unwrap();
+        if (bytes.size() != sizeof(PersistedStats)) return;
+        PersistedStats stats{};
+        std::memcpy(&stats, bytes.data(), sizeof(stats));
+        if (stats.magic != 0x314E4741 || stats.version != 1) return;
+        m_decisions = stats.decisions;
+        m_attempts = stats.attempts;
+        m_successes = stats.successes;
+        m_failures = stats.failures;
+        m_totalPassedObstacles = stats.passedObstacles;
     }
 
-    void shutdown() {
-        if (m_ready && m_stdin) {
-            // Keep the output pipe open until the worker has saved and exited;
-            // otherwise its final acknowledgement would hit a closed handle.
-            const std::uint8_t type = MsgShutdown;
-            (void)writeExact(m_stdin, &type, sizeof(type));
-        }
-        if (m_process) {
-            const auto wait = WaitForSingleObject(m_process, 5000);
-            if (wait == WAIT_TIMEOUT) {
-                TerminateProcess(m_process, 0);
-                WaitForSingleObject(m_process, 1000);
-            }
-        }
-        closeHandle(m_stdin);
-        closeHandle(m_stdout);
-        closeHandle(m_process);
+    bool saveStats() const {
+        PersistedStats stats{};
+        stats.decisions = m_decisions;
+        stats.attempts = m_attempts;
+        stats.successes = m_successes;
+        stats.failures = m_failures;
+        stats.passedObstacles = m_totalPassedObstacles;
+        geode::ByteVector bytes(sizeof(PersistedStats));
+        std::memcpy(bytes.data(), &stats, sizeof(stats));
+        const auto path = geode::Mod::get()->getPersistentDir() /
+            "autogd-multineat-stats-v1.bin";
+        return geode::utils::file::writeBinarySafe(path, bytes).isOk();
     }
-#else
-    void shutdown() {}
-#endif
 };
 
 } // namespace autogd
-
 
 namespace autogd {
 

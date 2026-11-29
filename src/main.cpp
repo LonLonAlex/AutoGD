@@ -17,7 +17,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-PPOBridge g_policy;
+NeuroEvolutionPolicy g_policy;
 TimingOptimizer g_timing;
 bool g_policyLoaded = false;
 
@@ -25,16 +25,15 @@ constexpr float DetectionDistance = 420.0f;
 constexpr float ObservationDistance = 1800.0f;
 constexpr float FallbackJumpDistance = 68.0f;
 constexpr int ObservationIntervalFrames = 2;
-constexpr std::size_t SaveAfterExamples = 16;
 
 void ensurePolicyLoaded() {
     if (g_policyLoaded) return;
-    const bool workerStarted = g_policy.load();
+    const bool policyLoaded = g_policy.load();
     const bool timingRestored = g_timing.load();
     g_policyLoaded = true;
     log::info(
-        "AutoGD: original GeoDashML Python worker {} (loading asynchronously); timing calibration {} ({} patterns)",
-        workerStarted ? "started" : "not started",
+        "AutoGD: native C++ MultiNEAT {} ; timing calibration {} ({} patterns)",
+        policyLoaded ? "ready" : "failed",
         timingRestored ? "restored" : "new",
         g_timing.patternCount()
     );
@@ -453,13 +452,13 @@ protected:
         if (!m_statsLabel) return;
 
         m_statsLabel->setString(fmt::format(
-            "Python PPO: {} | Updates: {}\nPassed: {} | Deaths: {} | Decisions: {}",
+            "Native NEAT: {} | Generation: {}\nAttempts: {} | Passed: {} | Deaths: {}",
             autogd::g_policy.runtimeFailed() ? "FAILED" :
-                (autogd::g_policy.runtimeReady() ? "READY" : "STARTING"),
+                (autogd::g_policy.runtimeReady() ? "READY" : "LOADING"),
             autogd::g_policy.updateCount(),
-            autogd::g_policy.successCount(),
-            autogd::g_policy.failureCount(),
-            autogd::g_policy.sampleCount()
+            autogd::g_policy.attemptCount(),
+            autogd::g_policy.passedObstacleCount(),
+            autogd::g_policy.failureCount()
         ).c_str());
     }
 
@@ -588,6 +587,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         this->confirmPassedTarget();
 
         if (!autogd::autoPlayEnabled()) return;
+        autogd::g_policy.beginAttempt(autogd::learningEnabled());
+        autogd::g_policy.recordProgress(getCurrentPercent());
 
         // Cube uses a one-tick click; Robot can use learned variable press
         // lengths. Continuous flight modes still need a separate flight
@@ -649,7 +650,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         );
         if (fields->targetJumpDistance < 0.0f) return;
 
-        // Original GeoDashML ActorCritic chooses wait/jump in a bounded window.
+        // Original MultiNEAT ActorCritic chooses wait/jump in a bounded window.
         // AutoGD's known-good timing remains the safety fallback.
         const float decisionDistance = std::clamp(
             fields->targetJumpDistance, 8.0f, 320.0f
@@ -658,12 +659,12 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (nearestDistance > decisionDistance &&
             nearestDistance <= decisionDistance + 64.0f) {
             if (fields->observationCooldown <= 0) {
-                const auto decision = autogd::g_policy.chooseAction(
+                const float jumpSignal = autogd::g_policy.predict(
                     state, autogd::learningEnabled()
                 );
-                fields->lastProbability = decision.jumpProbability;
+                fields->lastProbability = jumpSignal;
                 fields->observationCooldown = autogd::ObservationIntervalFrames;
-                ppoSelectedJump = decision.action == 1;
+                ppoSelectedJump = jumpSignal >= 0.5f;
             } else {
                 --fields->observationCooldown;
             }
@@ -672,10 +673,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         if (!ppoSelectedJump && nearestDistance > decisionDistance) return;
-        if (!ppoSelectedJump) {
-            autogd::g_policy.forceJump(state, autogd::learningEnabled());
-        }
-
         fields->jumpState = state;
         fields->jumpDistance = nearestDistance;
         fields->hasJumpState = true;
@@ -686,8 +683,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         log::info(
             "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, "
-            "GeoDashML decisions={}, updates={}",
-            ppoSelectedJump ? "GeoDashML PPO" : "timing fallback",
+            "MultiNEAT decisions={}, updates={}",
+            ppoSelectedJump ? "MultiNEAT NEAT" : "timing fallback",
             fields->lastProbability,
             static_cast<unsigned int>(nearest->m_objectType),
             nearestDistance,
@@ -724,11 +721,16 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
             this->finishTarget(false);
         }
+        if (player == m_player1) {
+            autogd::g_policy.endAttempt(getCurrentPercent(), false);
+        }
         PlayLayer::destroyPlayer(player, object);
     }
 
     void resetLevel() {
         auto* fields = m_fields.self();
+        const float progress = getCurrentPercent();
+        autogd::g_policy.endAttempt(progress, progress >= 100.0f);
         autogd::g_policy.save();
         autogd::g_timing.save();
         if (fields->buttonHeldByAuto) {
@@ -747,6 +749,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             fields->buttonHeldByAuto = false;
         }
         fields->releaseFramesRemaining = 0;
+        const float progress = getCurrentPercent();
+        autogd::g_policy.endAttempt(progress, progress >= 100.0f);
         autogd::g_policy.save();
         autogd::g_timing.save();
         PlayLayer::onQuit();
@@ -806,11 +810,7 @@ private:
             survived
         );
 
-        autogd::g_policy.finishObstacle(survived);
-        if (autogd::g_policy.unsavedCount() >= autogd::SaveAfterExamples) {
-            if (!autogd::g_policy.save())
-                log::warn("AutoGD: GeoDashML PPO checkpoint save failed");
-        }
+        autogd::g_policy.recordObstacle(survived);
 
         this->clearTarget();
         this->updateStatusText();
@@ -856,13 +856,11 @@ private:
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
         fields->status->setString(fmt::format(
-            "AutoGD: {} | PY {} | P {:.2f} | UPD {} | DATA {}",
+            "AutoGD: {} | NEAT G{} | TRY {} | P {:.2f}",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
-            autogd::g_policy.runtimeFailed() ? "FAIL" :
-                (autogd::g_policy.runtimeReady() ? "OK" : "LOAD"),
-            fields->lastProbability,
             autogd::g_policy.updateCount(),
-            autogd::g_policy.sampleCount()
+            autogd::g_policy.attemptCount(),
+            fields->lastProbability
         ).c_str());
     }
 };
