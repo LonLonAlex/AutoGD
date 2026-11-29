@@ -70,6 +70,29 @@ bool isSpeedModifierId(int id) {
     return id == 200 || id == 201 || id == 202 || id == 203 || id == 1334;
 }
 
+// Legacy and current color triggers only alter visual channels. They do not
+// change player physics or collision geometry, so the route planner can ignore
+// these rows safely. Other unknown modifiers are still rejected below.
+bool isColorOnlyTriggerId(int id) {
+    switch (id) {
+        case 29:   // Legacy BG color
+        case 30:   // Legacy Ground color
+        case 104:  // Legacy Line color
+        case 105:  // Legacy Object color
+        case 221:  // Legacy Color-1
+        case 717:  // Legacy Color-2
+        case 718:  // Legacy Color-3
+        case 743:  // Legacy Color-4
+        case 744:  // Legacy 3DL color
+        case 899:  // Current Color Trigger
+        case 900:  // Legacy Ground-2 color
+        case 915:  // Legacy Line color
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& reason) {
     if (!objects) {
         reason = "Level object list is unavailable";
@@ -90,8 +113,12 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
         const int type = static_cast<int>(object->m_objectType);
         const int objectId = object->m_objectID;
 
-        // Pure decoration and collectibles do not affect route reachability.
-        if (type == 7 || type == 22 || type == 31) continue;
+        // Pure decoration, collectibles and color-only triggers do not
+        // affect route reachability.
+        if (type == 7 || type == 22 || type == 31 ||
+            (type == 20 && isColorOnlyTriggerId(objectId))) {
+            continue;
+        }
 
         const bool solid = type == 0;
         const bool hazard = type == 2 || type == 47;

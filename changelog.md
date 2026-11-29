@@ -1,6 +1,9 @@
-# AutoGD 0.9.2
+# AutoGD 0.9.3
 
- * Removed the fixed-length truncation of unsupported-object reasons in the HUD and popup.
+ * Ignore legacy and current color-only triggers (including ID 29 BG color) during route export.
+ * Continue rejecting unknown gameplay modifiers and triggers.
+ 
+* Removed the fixed-length truncation of unsupported-object reasons in the HUD and popup.
  * Wrapped long reasons across multiple lines so the complete trigger/object ID is visible.
  * Reduced status label scale and repositioned the popup status block to fit multi-line details.
 
