@@ -426,7 +426,7 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
 
     std::ostringstream out;
     out << std::setprecision(9);
-    out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\\n";
+    out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\n";
 
     std::size_t written = 0;
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
@@ -462,7 +462,7 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
             << object->getRotation()
             << ",0,0,0,0,0,"
             << object->m_width << ','
-            << object->m_height << '\\n';
+            << object->m_height << '\n';
         ++written;
     }
 
