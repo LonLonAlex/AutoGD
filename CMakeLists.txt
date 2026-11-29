@@ -8,6 +8,19 @@ project(AutoGD VERSION 0.7.0)
 
 include(FetchContent)
 
+# Keep the existing native NEAT trainer available as a fallback when the DP
+# route option is disabled.
+set(MULTINEAT_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
+set(MULTINEAT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
+set(MULTINEAT_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(MultiNEAT2
+    GIT_REPOSITORY https://github.com/peter-ch/MultiNEAT2.git
+    GIT_TAG 9582e8864d175e0f46cb52876c228168608b3fc3
+    GIT_SHALLOW FALSE
+)
+FetchContent_MakeAvailable(MultiNEAT2)
+
 # Native GDsolver reachability-DP core. Pin the exact upstream revision so the
 # planner used by AutoGD is reproducible and never downloads a moving branch.
 FetchContent_Declare(GDSolver
@@ -16,7 +29,7 @@ FetchContent_Declare(GDSolver
     GIT_SHALLOW FALSE
 )
 FetchContent_GetProperties(GDSolver)
-if (NOT gdsSolver_POPULATED)
+if (NOT gdsolver_POPULATED)
     FetchContent_Populate(GDSolver)
 endif()
 
@@ -24,7 +37,7 @@ endif()
 # This keeps the Windows macro namespace away from the solver and keeps search
 # work off the game's render/update thread.
 add_library(gdsolver_dpcore STATIC
-    ${gdsSolver_SOURCE_DIR}/dp/src/dpcore.cpp
+    ${gdsolver_SOURCE_DIR}/dp/src/dpcore.cpp
 )
 target_include_directories(gdsolver_dpcore PUBLIC
     ${gdsSolver_SOURCE_DIR}/dp/src
@@ -39,7 +52,7 @@ endif()
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
-target_link_libraries(${PROJECT_NAME} gdsolver_dpcore)
+target_link_libraries(${PROJECT_NAME} MultiNEAT::multineat gdsolver_dpcore)
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "GEODE_SDK is not set. Install the Geode SDK with the Geode CLI first.")
