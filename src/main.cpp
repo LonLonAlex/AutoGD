@@ -25,6 +25,31 @@ std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
 std::string g_lastFailureReason;
 
+std::string wrapStatusText(const std::string& source, std::size_t lineWidth) {
+    std::istringstream words(source);
+    std::string word;
+    std::string line;
+    std::string result;
+
+    while (words >> word) {
+        if (line.empty()) {
+            line = word;
+        } else if (line.size() + 1 + word.size() <= lineWidth) {
+            line += " " + word;
+        } else {
+            if (!result.empty()) result += '\n';
+            result += line;
+            line = word;
+        }
+    }
+
+    if (!line.empty()) {
+        if (!result.empty()) result += '\n';
+        result += line;
+    }
+    return result;
+}
+
 bool autoPlayEnabled() {
     return Mod::get()->getSavedValue<bool>("auto-play", true);
 }
@@ -259,8 +284,9 @@ protected:
         this->addToggle("Show in-game stats", "show-status", true, 73.0f);
 
         m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        m_statsLabel->setScale(0.46f);
-        m_statsLabel->setPosition({175.0f, 28.0f});
+        m_statsLabel->setScale(0.36f);
+        m_statsLabel->setAnchorPoint({0.0f, 0.5f});
+        m_statsLabel->setPosition({18.0f, 30.0f});
         m_mainLayer->addChild(m_statsLabel);
         this->refreshStats();
         return true;
@@ -287,8 +313,8 @@ protected:
             status == autogd::GDsolverRoute::Status::Failed ? "NO ROUTE" :
             autogd::g_lastFailureReason.empty() ? "IDLE" : "UNAVAILABLE";
 
-        std::string detail = autogd::g_lastFailureReason;
-        if (detail.size() > 76) detail = detail.substr(0, 73) + "...";
+        const std::string detail =
+            autogd::wrapStatusText(autogd::g_lastFailureReason, 42);
         m_statsLabel->setString(fmt::format(
             "Status: {} | Inputs: {}{}",
             statusText,
@@ -572,7 +598,7 @@ private:
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
         label->setAnchorPoint({0.0f, 1.0f});
-        label->setScale(0.48f);
+        label->setScale(0.40f);
         label->setPosition({12.0f, winSize.height - 12.0f});
         label->setZOrder(10000);
         this->addChild(label);
@@ -599,15 +625,14 @@ private:
             state = fields->replayStarted ? "PLAYING" : "READY";
 
         std::string detail;
-        if (fields->failureReported || fields->planFailedInGame) {
-            detail = fields->failureReason;
-            if (detail.size() > 44) detail = detail.substr(0, 41) + "...";
-        }
+        if (fields->failureReported || fields->planFailedInGame)
+            detail = autogd::wrapStatusText(fields->failureReason, 42);
+
         fields->status->setString(fmt::format(
             "AutoGD: {} | {}{}",
             enabled ? "ON" : "OFF",
             state,
-            detail.empty() ? "" : fmt::format(" | {}", detail)
+            detail.empty() ? "" : fmt::format("\n{}", detail)
         ).c_str());
     }
 };

@@ -1,6 +1,10 @@
-# AutoGD 0.9.1
+# AutoGD 0.9.2
 
- * Expanded static level export for one-way platforms, slopes, common portals, speed portals, pads and orbs.
+ * Removed the fixed-length truncation of unsupported-object reasons in the HUD and popup.
+ * Wrapped long reasons across multiple lines so the complete trigger/object ID is visible.
+ * Reduced status label scale and repositioned the popup status block to fit multi-line details.
+
+* Expanded static level export for one-way platforms, slopes, common portals, speed portals, pads and orbs.
  * Ignored decorative objects and coins that do not affect route reachability.
  * Continued to reject moving/grouped objects and mechanics that need extra trigger or teleport state.
  * Added the concrete unsupported object/trigger reason to the HUD and status popup instead of only showing UNAVAILABLE.

@@ -1,4 +1,4 @@
-# AutoGD 0.9.1
+# AutoGD 0.9.2
 
 Нативный Geode-мод для Geometry Dash Steam 2.2091 / Geode 6.0.0 / Windows x64.
 
