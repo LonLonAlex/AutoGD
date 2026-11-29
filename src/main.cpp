@@ -463,7 +463,7 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
             << (rect.origin.y + rect.size.height * 0.5f) << ','
             << std::fabs(rect.size.width) << ','
             << std::fabs(rect.size.height) << ','
-            << object->m_groupCount << ','
+            << 0 << ',' // static CSV: grouped decoration transforms are not simulated
             << object->m_uniqueID << ','
             << object->m_objectRadius << ','
             << object->getRotation()
@@ -1176,6 +1176,8 @@ private:
 
         const auto dpStatus = autogd::g_dpRoute.status();
         const char* engine =
+            fields->dpReplayCompleted ? "DP CLEARED" :
+            fields->dpPlanFailedInGame ? "DP FAILED LIVE" :
             dpStatus == autogd::GDsolverRoute::Status::Searching ? "DP SEARCH" :
             dpStatus == autogd::GDsolverRoute::Status::Ready ? "DP REPLAY" :
             dpStatus == autogd::GDsolverRoute::Status::Failed ? "DP FAILED" : "DP IDLE";
