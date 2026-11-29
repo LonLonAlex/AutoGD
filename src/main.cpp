@@ -18,11 +18,12 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.8";
+constexpr char const* kVersion = "0.9.9";
 
 GDsolverRoute g_route;
 
 bool g_replayActive = false;
+bool g_replayInjecting = false;
 bool g_replayButtonHeld = false;
 std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
@@ -310,7 +311,11 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
                 while (autogd::g_replayInputIndex < edges.size() &&
                        edges[autogd::g_replayInputIndex].tick <= autogd::g_replayTick) {
                     const bool down = edges[autogd::g_replayInputIndex].down;
+                    // Mark only our own button calls so the input guard below does not
+                    // discard the solver's planned edges.
+                    autogd::g_replayInjecting = true;
                     this->handleButton(down, 1, true);
+                    autogd::g_replayInjecting = false;
                     autogd::g_replayButtonHeld = down;
                     ++autogd::g_replayInputIndex;
                 }
@@ -320,6 +325,16 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         if (autogd::g_replayActive && isActivePlayLayer)
             ++autogd::g_replayTick;
+    }
+
+    // Ignore keyboard/controller input during autonomous playback. Without this,
+    // a stray manual press is mixed into a deterministic solver plan.
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (autogd::g_replayActive && autogd::autoPlayEnabled() &&
+            !autogd::g_replayInjecting) {
+            return;
+        }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 };
 
@@ -358,7 +373,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.8 | Automatic level control",
+            "AutoGD 0.9.9 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -587,15 +602,18 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         if (!fields->replayStarted) {
             this->hideLoadingScreen();
-            if (autogd::g_replayButtonHeld) {
-                this->handleButton(false, 1, true);
-                autogd::g_replayButtonHeld = false;
-            }
-
+            // A previous attempt or the play-button click can leave a stale
+            // queued/held jump. Start every replay from a neutral input state.
             autogd::g_replayActive = false;
+            this->handleButton(false, 1, true);
+            autogd::g_replayButtonHeld = false;
+            m_queuedButtons.clear();
+
             autogd::g_replayInputIndex = 0;
             autogd::g_replayTick = 0;
             PlayLayer::resetLevel();
+            this->handleButton(false, 1, true);
+            m_queuedButtons.clear();
 
             fields->replayStarted = true;
             autogd::g_replayActive = true;
@@ -626,9 +644,36 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 autogd::g_replayButtonHeld = false;
             }
 
-            fields->failureReason = "Live playback did not survive the route check";
+            const auto& edges = autogd::g_route.edges();
+            const long long nextInputTick =
+                autogd::g_replayInputIndex < edges.size()
+                    ? edges[autogd::g_replayInputIndex].tick : -1;
+            const auto position = player->getPosition();
+            const std::string killer = object
+                ? fmt::format(
+                    "object id={} type={} uid={} at=({:.1f},{:.1f})",
+                    object->m_objectID,
+                    static_cast<int>(object->m_objectType),
+                    object->m_uniqueID,
+                    object->getPositionX(),
+                    object->getPositionY()
+                  )
+                : "killer object unavailable";
+            fields->failureReason = fmt::format(
+                "Playback died at {:.1f}% tick={} player=({:.1f},{:.1f}) vy={:.2f} "
+                "inputs={}/{} nextInput={} {}",
+                getCurrentPercent(),
+                autogd::g_replayTick,
+                position.x,
+                position.y,
+                player->m_yVelocity,
+                autogd::g_replayInputIndex,
+                edges.size(),
+                nextInputTick,
+                killer
+            );
             autogd::g_lastFailureReason = fields->failureReason;
-            log::warn("AutoGD: live playback did not survive; route stopped");
+            log::warn("AutoGD: {}", fields->failureReason);
         }
 
         PlayLayer::destroyPlayer(player, object);
@@ -651,6 +696,9 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         autogd::g_replayInputIndex = 0;
 
         PlayLayer::resetLevel();
+        // Keep retry deterministic even when GD carried a queued press over reset.
+        this->handleButton(false, 1, true);
+        m_queuedButtons.clear();
         if (restartPlan) autogd::g_replayActive = true;
     }
 
@@ -706,7 +754,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.8: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.9: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();

@@ -1,4 +1,9 @@
-# AutoGD 0.9.8
+# AutoGD 0.9.9
+
+* Clear held and queued jump input before and after route playback resets.
+* Block manual keyboard/controller button events while the autopilot is injecting its own deterministic input plan.
+* Replace the generic live-playback failure with diagnostics: death percent/tick, player position/vertical velocity, consumed/next input edge, and the reported collision object.
+
 
 * Match the original GDsolver base search settings: 8 worker threads, cap 2000, ship quantization 0.25/1, groupfire, and a 125-state cap ladder.
 * The cap ladder begins with a smaller frontier and widens only when necessary instead of running an unbounded one-thread search.
