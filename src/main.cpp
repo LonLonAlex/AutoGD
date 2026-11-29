@@ -18,7 +18,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.9";
+constexpr char const* kVersion = "0.9.10";
 
 GDsolverRoute g_route;
 
@@ -373,7 +373,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.9 | Automatic level control",
+            "AutoGD 0.9.10 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -634,7 +634,11 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         auto* fields = m_fields.self();
-        if (player == m_player1 && fields->replayStarted) {
+        // Geometry Dash calls destroyPlayer with its own anti-cheat spike as a
+        // liveness check. It is not a real collision/death. Keep forwarding that
+        // call to the original game function below, but do not fail the replay.
+        if (player == m_player1 && fields->replayStarted &&
+            object != m_anticheatSpike) {
             fields->planFailedInGame = true;
             fields->replayStarted = false;
             autogd::g_replayActive = false;
@@ -754,7 +758,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.9: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.10: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();

@@ -1,3 +1,8 @@
+# AutoGD 0.9.10
+
+* Ignore Geometry Dash's internal anti-cheat spike in replay-death diagnostics. The original destroyPlayer call is still forwarded unchanged.
+* Fix false FAILED-at-0.0% reports caused by the engine's liveness-check object (ID 8, type 2, at the spawn position).
+
 # AutoGD 0.9.9
 
 * Clear held and queued jump input before and after route playback resets.
