@@ -110,7 +110,7 @@ void writeBatchRow(const char* result, const std::string& details,
         << result << ','
         << std::fixed << std::setprecision(1) << percent << ','
         << tick << ','
-        << csvEscape(details) << '\\n';
+        << csvEscape(details) << '\n';
     g_batchScan.report.flush();
 
     const std::string outcome = result;
@@ -147,9 +147,9 @@ void finishBatchScan() {
     g_batchScan.advancePending = false;
 
     const auto message = fmt::format(
-        "Official-level scan finished.\\n\\n"
-        "Passed: {}\\nNo route: {}\\nUnavailable: {}\\n"
-        "Replay failed: {}\\nTimed out: {}\\nLoad errors: {}\\n\\n"
+        "Official-level scan finished.\n\n"
+        "Passed: {}\nNo route: {}\nUnavailable: {}\n"
+        "Replay failed: {}\nTimed out: {}\nLoad errors: {}\n\n"
         "Report: {}",
         passed, noRoute, unavailable, replayFailed, timedOut, loadFailed,
         reportPath
@@ -209,7 +209,7 @@ bool startOfficialBatchScan() {
         return false;
     }
 
-    g_batchScan.report << "level_id,level_name,result,percent,tick,details\\n";
+    g_batchScan.report << "level_id,level_name,result,percent,tick,details\n";
     g_batchScan.report.flush();
     g_batchScan.active = true;
     Mod::get()->setSavedValue<bool>("auto-play", true);
@@ -989,7 +989,9 @@ private:
     void finishBatchTest(Fields* fields, const char* result, const std::string& details) {
         if (!autogd::g_batchScan.active || autogd::g_batchScan.advancePending) return;
 
-        autogd::writeBatchRow(result, details, getCurrentPercent(), autogd::g_replayTick);
+        if (!fields) return;
+        const float batchPercent = m_player1 ? getCurrentPercent() : 0.0f;
+        autogd::writeBatchRow(result, details, batchPercent, autogd::g_replayTick);
         autogd::g_batchScan.advancePending = true;
         this->hideLoadingScreen();
 
@@ -1201,7 +1203,7 @@ private:
             autogd::kVersion,
             enabled ? "ON" : "OFF",
             state,
-            detail.empty() ? "" : fmt::format("\\n{}", detail)
+            detail.empty() ? "" : fmt::format("\n{}", detail)
         ).c_str());
     }
 };
