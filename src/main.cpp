@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -17,7 +18,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.6";
+constexpr char const* kVersion = "0.9.7";
 
 GDsolverRoute g_route;
 
@@ -357,7 +358,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.6 | Automatic level control",
+            "AutoGD 0.9.7 | Automatic level control",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -473,6 +474,13 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
 class $modify(AutoGDPlayLayer, PlayLayer) {
     struct Fields {
         Ref<CCLabelBMFont> status;
+        Ref<CCLayerColor> loadingScreen;
+        Ref<CCLabelBMFont> loadingHeading;
+        Ref<CCLabelBMFont> loadingMessage;
+        Ref<CCLabelBMFont> loadingTimer;
+        bool loadingScreenVisible = false;
+        std::chrono::steady_clock::time_point searchStartedAt{};
+        long long lastLoadingSecond = -1;
         bool searchStarted = false;
         bool replayStarted = false;
         bool replayCompleted = false;
@@ -502,6 +510,11 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         const auto status = autogd::g_route.status();
 
         if (status == autogd::GDsolverRoute::Status::Idle && !fields->searchStarted) {
+            this->showLoadingScreen(
+                "PREPARING LEVEL",
+                "CHECKING GAME MODE AND READING LEVEL OBJECTS"
+            );
+
             if (m_isPlatformer || m_player1->m_isShip || m_player1->m_isBird ||
                 m_player1->m_isBall || m_player1->m_isDart ||
                 m_player1->m_isRobot || m_player1->m_isSpider ||
@@ -509,6 +522,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 fields->failureReason = "This mode is not supported yet";
                 autogd::g_lastFailureReason = fields->failureReason;
                 fields->failureReported = true;
+                this->hideLoadingScreen();
                 this->updateStatusText();
                 return;
             }
@@ -520,6 +534,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 autogd::g_lastFailureReason = reason;
                 fields->failureReported = true;
                 log::warn("AutoGD: level route unavailable: {}", reason);
+                this->hideLoadingScreen();
                 this->updateStatusText();
                 return;
             }
@@ -530,10 +545,18 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             const auto outputPath = (Mod::get()->getPersistentDir() /
                 "autogd-route-plan.txt").string();
 
+            this->showLoadingScreen(
+                "SEARCHING FOR A COMPLETE ROUTE",
+                "THE LEVEL WILL START WHEN A ROUTE IS READY"
+            );
+            fields->searchStartedAt = std::chrono::steady_clock::now();
+            fields->lastLoadingSecond = -1;
+
             if (!autogd::g_route.start(csv, outputPath, startArg)) {
                 fields->failureReason = "Could not start route search";
                 autogd::g_lastFailureReason = fields->failureReason;
                 fields->failureReported = true;
+                this->hideLoadingScreen();
                 this->updateStatusText();
                 return;
             }
@@ -544,6 +567,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         if (status == autogd::GDsolverRoute::Status::Searching) {
+            this->updateLoadingTimer();
             this->updateStatusText();
             return;
         }
@@ -553,6 +577,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             autogd::g_lastFailureReason = fields->failureReason;
             fields->failureReported = true;
             log::warn("AutoGD: no usable route was produced: {}", fields->failureReason);
+            this->hideLoadingScreen();
             this->updateStatusText();
             return;
         }
@@ -560,6 +585,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (status != autogd::GDsolverRoute::Status::Ready) return;
 
         if (!fields->replayStarted) {
+            this->hideLoadingScreen();
             if (autogd::g_replayButtonHeld) {
                 this->handleButton(false, 1, true);
                 autogd::g_replayButtonHeld = false;
@@ -629,6 +655,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
     void onQuit() {
         auto* fields = m_fields.self();
+        this->hideLoadingScreen();
         autogd::g_replayActive = false;
         if (autogd::g_replayButtonHeld) {
             this->handleButton(false, 1, true);
@@ -649,6 +676,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
 private:
     void stopAutomation(Fields* fields) {
+        this->hideLoadingScreen();
         autogd::g_replayActive = false;
         if (autogd::g_replayButtonHeld) {
             this->handleButton(false, 1, true);
@@ -677,7 +705,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.6: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.7: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -689,13 +717,89 @@ private:
         fields->status = label;
     }
 
+    void showLoadingScreen(const char* headingText, const char* messageText) {
+        auto* fields = m_fields.self();
+
+        if (!fields->loadingScreen) {
+            const auto winSize = CCDirector::sharedDirector()->getWinSize();
+            auto* background = CCLayerColor::create(
+                ccColor4B{0, 0, 0, 255},
+                winSize.width,
+                winSize.height
+            );
+            if (!background) return;
+
+            background->setPosition(CCPointZero);
+            this->addChild(background, 100000);
+            fields->loadingScreen = background;
+
+            auto* heading = CCLabelBMFont::create("AUTOGD", "bigFont.fnt");
+            auto* message = CCLabelBMFont::create("", "bigFont.fnt");
+            auto* timer = CCLabelBMFont::create("SEARCH TIME: 0 SEC", "chatFont.fnt");
+            if (heading) {
+                heading->setAnchorPoint({0.5f, 0.5f});
+                heading->setScale(0.95f);
+                heading->setPosition({winSize.width * 0.5f, winSize.height * 0.62f});
+                background->addChild(heading, 1);
+                fields->loadingHeading = heading;
+            }
+            if (message) {
+                message->setAnchorPoint({0.5f, 0.5f});
+                message->setScale(0.62f);
+                message->setPosition({winSize.width * 0.5f, winSize.height * 0.49f});
+                background->addChild(message, 1);
+                fields->loadingMessage = message;
+            }
+            if (timer) {
+                timer->setAnchorPoint({0.5f, 0.5f});
+                timer->setScale(0.72f);
+                timer->setPosition({winSize.width * 0.5f, winSize.height * 0.40f});
+                background->addChild(timer, 1);
+                fields->loadingTimer = timer;
+            }
+        }
+
+        fields->loadingScreenVisible = true;
+        if (fields->loadingScreen) fields->loadingScreen->setVisible(true);
+        if (fields->loadingHeading)
+            fields->loadingHeading->setString(headingText);
+        if (fields->loadingMessage)
+            fields->loadingMessage->setString(messageText);
+        if (fields->loadingTimer)
+            fields->loadingTimer->setString("SEARCH TIME: 0 SEC");
+        if (fields->status) fields->status->setVisible(false);
+    }
+
+    void hideLoadingScreen() {
+        auto* fields = m_fields.self();
+        fields->loadingScreenVisible = false;
+        if (fields->loadingScreen) fields->loadingScreen->setVisible(false);
+        if (fields->status)
+            fields->status->setVisible(autogd::showStatusEnabled());
+    }
+
+    void updateLoadingTimer() {
+        auto* fields = m_fields.self();
+        if (!fields->loadingScreenVisible || !fields->loadingTimer) return;
+
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - fields->searchStartedAt
+        ).count();
+        if (elapsed == fields->lastLoadingSecond) return;
+
+        fields->lastLoadingSecond = elapsed;
+        fields->loadingTimer->setString(
+            fmt::format("SEARCH TIME: {} SEC", elapsed).c_str()
+        );
+    }
+
     void updateStatusText() {
         auto* fields = m_fields.self();
         if (!fields->status) return;
 
         const bool enabled = autogd::autoPlayEnabled();
         const bool show = autogd::showStatusEnabled();
-        fields->status->setVisible(show);
+        fields->status->setVisible(show && !fields->loadingScreenVisible);
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
         const char* state = "IDLE";
