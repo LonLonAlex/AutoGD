@@ -109,7 +109,7 @@ struct ObservedObject {
 
 State observeLevel(
     PlayerObject* player,
-    CCArray* objects,
+    const std::vector<GameObject*>& objects,
     float nearestHazardDistance,
     const std::array<float, ActionHistoryFeatureCount>& history
 ) {
@@ -147,35 +147,23 @@ State observeLevel(
         state.begin() + GlobalFeatureCount
     );
 
-    if (!objects) return state;
+    if (objects.empty()) return state;
 
     const auto playerRect = player->getObjectRect();
-    std::vector<ObservedObject> visible;
-    visible.reserve(64);
+    std::array<ObservedObject, ObservationObjectCount> visible{};
+    std::size_t count = 0;
 
-    for (unsigned int i = 0; i < objects->count(); ++i) {
-        auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
-        if (!object || !isVisibleGameplayObject(object->m_objectType)) continue;
-
+    // The object cache is already sorted by X. Only read nearby objects,
+    // avoiding a full level scan and per-decision allocation/sort.
+    for (auto* object : objects) {
+        if (!object) continue;
         const auto rect = object->getObjectRect();
         const float distance = rect.getMinX() - playerRect.getMaxX();
-        if (distance < -24.0f || distance > ObservationDistance) continue;
-
-        visible.push_back({object, rect, distance});
+        if (distance < -24.0f) continue;
+        if (distance > ObservationDistance) break;
+        if (count == ObservationObjectCount) break;
+        visible[count++] = {object, rect, distance};
     }
-
-    std::stable_sort(
-        visible.begin(),
-        visible.end(),
-        [](const ObservedObject& a, const ObservedObject& b) {
-            return a.distance < b.distance;
-        }
-    );
-
-    const auto count = std::min<std::size_t>(
-        visible.size(),
-        ObservationObjectCount
-    );
     constexpr float DegreesToRadians = 0.01745329251994329577f;
 
     for (std::size_t i = 0; i < count; ++i) {
@@ -242,7 +230,7 @@ State observeLevel(
     return state;
 }
 
-std::uint64_t levelFingerprint(CCArray* objects) {
+std::uint64_t levelFingerprint(const std::vector<GameObject*>& objects) {
     // m_objects is the game's already-decoded object map from the selected
     // level data. Fingerprint all gameplay objects once, so saved experience
     // cannot leak between unrelated levels with similar individual spikes.
@@ -255,31 +243,17 @@ std::uint64_t levelFingerprint(CCArray* objects) {
         }
     };
 
-    if (!objects) return 0;
-    std::vector<ObservedObject> map;
-    map.reserve(objects->count());
-
-    for (unsigned int i = 0; i < objects->count(); ++i) {
-        auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
-        if (!object || !isVisibleGameplayObject(object->m_objectType)) continue;
+    mix(static_cast<std::uint64_t>(objects.size()));
+    for (auto* object : objects) {
+        if (!object) continue;
         const auto rect = object->getObjectRect();
-        map.push_back({object, rect, rect.getMinX()});
-    }
-
-    std::stable_sort(map.begin(), map.end(),
-        [](const ObservedObject& a, const ObservedObject& b) {
-            return a.distance < b.distance;
-        });
-
-    mix(static_cast<std::uint64_t>(map.size()));
-    for (const auto& item : map) {
-        mix(static_cast<std::uint64_t>(std::max(item.object->m_objectID, 0)));
-        mix(static_cast<std::uint64_t>(item.object->m_objectType));
-        mix(static_cast<std::uint64_t>(std::llround(item.rect.origin.x / 4.0f)));
-        mix(static_cast<std::uint64_t>(std::llround(item.rect.origin.y / 4.0f)));
-        mix(static_cast<std::uint64_t>(std::llround(std::abs(item.rect.size.width) / 4.0f)));
-        mix(static_cast<std::uint64_t>(std::llround(std::abs(item.rect.size.height) / 4.0f)));
-        mix(static_cast<std::uint64_t>(std::llround(item.object->getRotation())));
+        mix(static_cast<std::uint64_t>(std::max(object->m_objectID, 0)));
+        mix(static_cast<std::uint64_t>(object->m_objectType));
+        mix(static_cast<std::uint64_t>(std::llround(rect.origin.x / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(rect.origin.y / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(std::abs(rect.size.width) / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(std::abs(rect.size.height) / 4.0f)));
+        mix(static_cast<std::uint64_t>(std::llround(object->getRotation())));
     }
     return hash;
 }
@@ -287,7 +261,7 @@ std::uint64_t levelFingerprint(CCArray* objects) {
 std::uint64_t patternSignature(
     GameObject* target,
     PlayerObject* player,
-    CCArray* objects,
+    const std::vector<GameObject*>& objects,
     std::uint64_t mapSignature
 ) {
     // A decision is keyed by the complete level map, exact section position,
@@ -318,26 +292,20 @@ std::uint64_t patternSignature(
     mix(static_cast<std::uint64_t>(std::llround(player->m_playerSpeed * 100.0f)));
     mix(player->m_isRobot ? 1u : 0u);
 
-    std::vector<ObservedObject> future;
-    if (objects) {
-        for (unsigned int i = 0; i < objects->count(); ++i) {
-            auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
-            if (!object || object->m_uniqueID == target->m_uniqueID ||
-                !isVisibleGameplayObject(object->m_objectType)) continue;
-            const auto rect = object->getObjectRect();
-            const float dx = rect.getMinX() - targetRect.getMaxX();
-            if (dx > 0.0f && dx <= 1600.0f) {
-                future.push_back({object, rect, dx});
-            }
-        }
+    std::array<ObservedObject, 16> future{};
+    std::size_t count = 0;
+    // The cached objects are X-sorted, so the next section can be collected
+    // without scanning the whole level or sorting a temporary vector.
+    for (auto* object : objects) {
+        if (!object || object->m_uniqueID == target->m_uniqueID) continue;
+        const auto rect = object->getObjectRect();
+        const float dx = rect.getMinX() - targetRect.getMaxX();
+        if (dx <= 0.0f) continue;
+        if (dx > 1600.0f) break;
+        if (count == future.size()) break;
+        future[count++] = {object, rect, dx};
     }
 
-    std::stable_sort(future.begin(), future.end(),
-        [](const ObservedObject& a, const ObservedObject& b) {
-            return a.distance < b.distance;
-        });
-
-    const auto count = std::min<std::size_t>(future.size(), 16);
     mix(static_cast<std::uint64_t>(count));
     for (std::size_t i = 0; i < count; ++i) {
         const auto& item = future[i];
@@ -352,32 +320,75 @@ std::uint64_t patternSignature(
     return hash;
 }
 
-GameObject* findNearestHazard(
-    PlayerObject* player,
-    CCArray* objects,
-    float& nearestDistance
-) {
-    nearestDistance = std::numeric_limits<float>::max();
-    if (!player || !objects) return nullptr;
+struct LevelObjectIndex {
+    CCArray* source = nullptr;
+    unsigned int sourceCount = 0;
+    std::vector<GameObject*> visibleObjects;
+    std::vector<GameObject*> hazards;
+    std::uint64_t signature = 0;
+};
 
-    const auto playerRect = player->getObjectRect();
-    GameObject* nearest = nullptr;
+void buildLevelObjectIndex(CCArray* objects, LevelObjectIndex& index) {
+    index.source = objects;
+    index.sourceCount = objects ? objects->count() : 0;
+    index.visibleObjects.clear();
+    index.hazards.clear();
+    index.signature = 0;
+    if (!objects) return;
 
+    index.visibleObjects.reserve(objects->count());
     for (unsigned int i = 0; i < objects->count(); ++i) {
         auto* object = static_cast<GameObject*>(objects->objectAtIndex(i));
-        if (!object || !isHazard(object->m_objectType)) continue;
-
-        const auto rect = object->getObjectRect();
-        const float distance = rect.getMinX() - playerRect.getMaxX();
-        if (distance <= -24.0f || distance > DetectionDistance) continue;
-
-        if (distance < nearestDistance) {
-            nearestDistance = distance;
-            nearest = object;
+        if (object && isVisibleGameplayObject(object->m_objectType)) {
+            index.visibleObjects.push_back(object);
         }
     }
 
-    return nearest;
+    std::stable_sort(
+        index.visibleObjects.begin(), index.visibleObjects.end(),
+        [](GameObject* a, GameObject* b) {
+            return a->getObjectRect().getMinX() < b->getObjectRect().getMinX();
+        }
+    );
+
+    index.hazards.reserve(index.visibleObjects.size() / 4 + 1);
+    for (auto* object : index.visibleObjects) {
+        if (isHazard(object->m_objectType)) {
+            index.hazards.push_back(object);
+        }
+    }
+
+    index.signature = levelFingerprint(index.visibleObjects);
+}
+
+GameObject* findNearestHazard(
+    PlayerObject* player,
+    const std::vector<GameObject*>& hazards,
+    float& nearestDistance
+) {
+    nearestDistance = std::numeric_limits<float>::max();
+    if (!player || hazards.empty()) return nullptr;
+
+    const auto playerRect = player->getObjectRect();
+    const float playerRight = playerRect.getMaxX();
+    const float minimumLeft = playerRight - 24.0f;
+    auto it = std::lower_bound(
+        hazards.begin(), hazards.end(), minimumLeft,
+        [](GameObject* object, float x) {
+            return object->getObjectRect().getMinX() < x;
+        }
+    );
+
+    // Hazards are cached in X order. Usually only the next one needs checking.
+    for (; it != hazards.end(); ++it) {
+        const auto rect = (*it)->getObjectRect();
+        const float distance = rect.getMinX() - playerRight;
+        if (distance <= -24.0f) continue;
+        if (distance > DetectionDistance) break;
+        nearestDistance = distance;
+        return *it;
+    }
+    return nullptr;
 }
 
 } // namespace autogd
@@ -545,6 +556,8 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
 class $modify(AutoGDPlayLayer, PlayLayer) {
     struct Fields {
         Ref<CCLabelBMFont> status;
+        autogd::LevelObjectIndex levelIndex;
+        GameObject* targetObject = nullptr;
         bool buttonHeldByAuto = false;
         int releaseFramesRemaining = 0;
         int targetObjectId = -1;
@@ -603,15 +616,17 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         float nearestDistance = std::numeric_limits<float>::max();
         auto* nearest = autogd::findNearestHazard(
             m_player1,
-            m_objects,
+            fields->levelIndex.hazards,
             nearestDistance
         );
         if (!nearest) return;
 
         if (fields->targetObjectId < 0) {
             fields->targetObjectId = nearest->m_uniqueID;
+            fields->targetObject = nearest;
             fields->targetSignature = autogd::patternSignature(
-                nearest, m_player1, m_objects, fields->levelMapSignature
+                nearest, m_player1, fields->levelIndex.visibleObjects,
+                fields->levelMapSignature
             );
             const auto planned = autogd::g_timing.suggestedAction(
                 fields->targetSignature,
@@ -631,7 +646,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // If a target is active, keep learning about that exact target instead
         // of silently switching to a second object in the same jump sequence.
         if (fields->targetObjectId != nearest->m_uniqueID) {
-            GameObject* activeTarget = this->findTarget(fields->targetObjectId);
+            GameObject* activeTarget = fields->targetObject;
             if (!activeTarget) {
                 this->finishTarget(true);
                 return;
@@ -646,7 +661,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         const auto state = autogd::observeLevel(
-            m_player1, m_objects, nearestDistance,
+            m_player1, fields->levelIndex.visibleObjects, nearestDistance,
             autogd::g_policy.historyFeatures()
         );
         if (fields->targetJumpDistance < 0.0f) return;
@@ -705,8 +720,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 object->m_uniqueID != fields->targetObjectId) {
                 this->ensureLevelMapSignature();
                 fields->targetSignature = autogd::patternSignature(
-                    object, m_player1, m_objects, fields->levelMapSignature
+                    object, m_player1, fields->levelIndex.visibleObjects,
+                    fields->levelMapSignature
                 );
+                fields->targetObject = object;
                 const auto planned = autogd::g_timing.suggestedAction(
                     fields->targetSignature,
                     autogd::FallbackJumpDistance,
@@ -760,28 +777,28 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 private:
     void ensureLevelMapSignature() {
         auto* fields = m_fields.self();
-        if (fields->levelMapSignature != 0 || !m_objects) return;
-        fields->levelMapSignature = autogd::levelFingerprint(m_objects);
-        log::info(
-            "AutoGD: indexed {} gameplay objects in the loaded level map",
-            m_objects->count()
-        );
-    }
+        if (!m_objects) return;
 
-    GameObject* findTarget(int uniqueId) {
-        if (!m_objects || uniqueId < 0) return nullptr;
-        for (unsigned int i = 0; i < m_objects->count(); ++i) {
-            auto* object = static_cast<GameObject*>(m_objects->objectAtIndex(i));
-            if (object && object->m_uniqueID == uniqueId) return object;
+        const auto objectCount = m_objects->count();
+        if (fields->levelIndex.source == m_objects &&
+            fields->levelIndex.sourceCount == objectCount) {
+            return;
         }
-        return nullptr;
+
+        autogd::buildLevelObjectIndex(m_objects, fields->levelIndex);
+        fields->levelMapSignature = fields->levelIndex.signature;
+        log::info(
+            "AutoGD: cached {} gameplay objects and {} hazards",
+            fields->levelIndex.visibleObjects.size(),
+            fields->levelIndex.hazards.size()
+        );
     }
 
     void confirmPassedTarget() {
         auto* fields = m_fields.self();
         if (fields->targetObjectId < 0) return;
 
-        auto* target = this->findTarget(fields->targetObjectId);
+        auto* target = fields->targetObject;
         float rightX = fields->targetRightX;
         if (target) {
             rightX = target->getObjectRect().getMaxX();
@@ -819,6 +836,7 @@ private:
 
     void clearTarget() {
         auto* fields = m_fields.self();
+        fields->targetObject = nullptr;
         fields->targetObjectId = -1;
         fields->targetSignature = 0;
         fields->targetJumpDistance = autogd::FallbackJumpDistance;
