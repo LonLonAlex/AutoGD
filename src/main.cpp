@@ -23,6 +23,7 @@ bool g_replayActive = false;
 bool g_replayButtonHeld = false;
 std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
+std::string g_lastFailureReason;
 
 bool autoPlayEnabled() {
     return Mod::get()->getSavedValue<bool>("auto-play", true);
@@ -37,8 +38,13 @@ bool isHazard(GameObjectType type) {
         type == GameObjectType::AnimatedHazard;
 }
 
-// Export only static classic-cube collision geometry. Anything that can alter
-// the route's physics is refused rather than silently approximated.
+// Export the static gameplay objects understood by the route planner.
+// Harmless decorations and coins are omitted. Moving/grouped geometry, unknown
+// triggers and mechanics requiring extra teleport/trigger data are rejected.
+bool isSpeedModifierId(int id) {
+    return id == 200 || id == 201 || id == 202 || id == 203 || id == 1334;
+}
+
 bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& reason) {
     if (!objects) {
         reason = "Level object list is unavailable";
@@ -56,27 +62,89 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
         if (!object || object == antiCheatSpike) continue;
 
-        const bool solid = object->m_objectType == GameObjectType::Solid;
-        const bool hazard = isHazard(object->m_objectType);
-        const int rawType = static_cast<int>(object->m_objectType);
-        const bool decoration = rawType == 7;
+        const int type = static_cast<int>(object->m_objectType);
+        const int objectId = object->m_objectID;
 
-        if (!solid && !hazard && !decoration) {
-            reason = fmt::format("Unsupported level object type {} (ID {})",
-                rawType, object->m_objectID);
+        // Pure decoration and collectibles do not affect route reachability.
+        if (type == 7 || type == 22 || type == 31) continue;
+
+        const bool solid = type == 0;
+        const bool hazard = type == 2 || type == 47;
+        const bool oneWayPlatform = type == 21;
+        const bool slope = type == 25;
+        const bool speedPortal = type == 20 && isSpeedModifierId(objectId);
+
+        const bool supportedPortal =
+            type == 3 || type == 4 || type == 5 || type == 6 ||
+            type == 16 || type == 17 || type == 18 || type == 19 ||
+            type == 23 || type == 24 || type == 26 || type == 27 ||
+            type == 33 || type == 41;
+        const bool supportedPad =
+            type == 8 || type == 9 || type == 10 || type == 34 || type == 44;
+        const bool supportedOrb =
+            type == 11 || type == 12 || type == 13 || type == 29 ||
+            type == 32 || type == 35 || type == 37 || type == 38 || type == 43;
+
+        if (!solid && !hazard && !oneWayPlatform && !slope &&
+            !supportedPortal && !supportedPad && !supportedOrb && !speedPortal) {
+            if (type == 20) {
+                reason = fmt::format(
+                    "Unsupported trigger/modifier ID {} (object type {})",
+                    objectId, type
+                );
+            } else if (type == 28 || type == 46) {
+                reason = fmt::format(
+                    "Teleport object ID {} needs extra destination data",
+                    objectId
+                );
+            } else if (type == 42) {
+                reason = fmt::format(
+                    "Gravity-toggle portal ID {} is not enabled in this build",
+                    objectId
+                );
+            } else {
+                reason = fmt::format(
+                    "Unsupported object type {} (ID {})",
+                    type, objectId
+                );
+            }
             return false;
         }
-        if ((solid || hazard) && object->m_groupCount > 0) {
-            reason = "Moving or group-controlled collision objects are not supported";
+
+        if (object->m_groupCount > 0) {
+            reason = fmt::format(
+                "Grouped/moving object type {} (ID {}) is not supported",
+                type, objectId
+            );
+            return false;
+        }
+
+        if (object->m_isDisabled) {
+            reason = fmt::format(
+                "Initially disabled object type {} (ID {}) needs toggle data",
+                type, objectId
+            );
             return false;
         }
 
         const auto rect = object->getObjectRect();
-        // The level parser uses 0=solid, 2=hazard and 7=decoration.
-        const int solverType = solid ? 0 : (hazard ? 2 : 7);
+        double sy0 = 0.0;
+        double sy1 = 0.0;
+        int slopeHazard = 0;
+        int slopeDirection = 0;
+        int slopeUphill = 0;
+        if (slope) {
+            sy0 = object->slopeYPos(rect.origin.x);
+            sy1 = object->slopeYPos(rect.origin.x + rect.size.width);
+            slopeHazard = object->m_slopeIsHazard ? 1 : 0;
+            slopeDirection = object->m_slopeDirection;
+            slopeUphill = object->m_slopeUphill ? 1 : 0;
+        }
 
-        out << object->m_objectID << ','
-            << solverType << ','
+        // Keep Geometry Dash's original type; the native parser maps portals,
+        // pads, orbs, one-way platforms, slopes and hazards from these values.
+        out << objectId << ','
+            << type << ','
             << (rect.origin.x + rect.size.width * 0.5f) << ','
             << (rect.origin.y + rect.size.height * 0.5f) << ','
             << std::fabs(rect.size.width) << ','
@@ -84,8 +152,12 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
             << 0 << ','
             << object->m_uniqueID << ','
             << object->m_objectRadius << ','
-            << object->getRotation()
-            << ",0,0,0,0,0,"
+            << object->getRotation() << ','
+            << sy0 << ','
+            << sy1 << ','
+            << slopeHazard << ','
+            << slopeDirection << ','
+            << slopeUphill << ','
             << object->m_width << ','
             << object->m_height << '\n';
         ++written;
@@ -187,7 +259,7 @@ protected:
         this->addToggle("Show in-game stats", "show-status", true, 73.0f);
 
         m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        m_statsLabel->setScale(0.55f);
+        m_statsLabel->setScale(0.46f);
         m_statsLabel->setPosition({175.0f, 28.0f});
         m_mainLayer->addChild(m_statsLabel);
         this->refreshStats();
@@ -212,12 +284,16 @@ protected:
         const char* statusText =
             status == autogd::GDsolverRoute::Status::Searching ? "SEARCHING" :
             status == autogd::GDsolverRoute::Status::Ready ? "READY" :
-            status == autogd::GDsolverRoute::Status::Failed ? "NO ROUTE" : "IDLE";
+            status == autogd::GDsolverRoute::Status::Failed ? "NO ROUTE" :
+            autogd::g_lastFailureReason.empty() ? "IDLE" : "UNAVAILABLE";
 
+        std::string detail = autogd::g_lastFailureReason;
+        if (detail.size() > 76) detail = detail.substr(0, 73) + "...";
         m_statsLabel->setString(fmt::format(
-            "Status: {} | Inputs: {}",
+            "Status: {} | Inputs: {}{}",
             statusText,
-            autogd::g_route.edges().size()
+            autogd::g_route.edges().size(),
+            detail.empty() ? "" : fmt::format("\n{}", detail)
         ).c_str());
     }
 
@@ -321,6 +397,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 m_player1->m_isRobot || m_player1->m_isSpider ||
                 m_player1->m_isSwing) {
                 fields->failureReason = "This mode is not supported yet";
+                autogd::g_lastFailureReason = fields->failureReason;
                 fields->failureReported = true;
                 this->updateStatusText();
                 return;
@@ -330,12 +407,14 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             std::string reason;
             if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, reason)) {
                 fields->failureReason = reason;
+                autogd::g_lastFailureReason = reason;
                 fields->failureReported = true;
                 log::warn("AutoGD: level route unavailable: {}", reason);
                 this->updateStatusText();
                 return;
             }
 
+            autogd::g_lastFailureReason.clear();
             const std::string startArg =
                 "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
             const auto outputPath = (Mod::get()->getPersistentDir() /
@@ -343,6 +422,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
             if (!autogd::g_route.start(csv, outputPath, startArg)) {
                 fields->failureReason = "Could not start route search";
+                autogd::g_lastFailureReason = fields->failureReason;
                 fields->failureReported = true;
                 this->updateStatusText();
                 return;
@@ -360,6 +440,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         if (status == autogd::GDsolverRoute::Status::Failed) {
             fields->failureReason = autogd::g_route.error();
+            autogd::g_lastFailureReason = fields->failureReason;
             fields->failureReported = true;
             log::warn("AutoGD: no usable route was produced: {}", fields->failureReason);
             this->updateStatusText();
@@ -408,6 +489,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 autogd::g_replayButtonHeld = false;
             }
 
+            fields->failureReason = "Live playback did not survive the route check";
+            autogd::g_lastFailureReason = fields->failureReason;
             log::warn("AutoGD: live playback did not survive; route stopped");
         }
 
@@ -476,6 +559,7 @@ private:
         fields->planFailedInGame = false;
         fields->failureReported = false;
         fields->failureReason.clear();
+        autogd::g_lastFailureReason.clear();
         this->updateStatusText();
     }
 
@@ -514,10 +598,16 @@ private:
         else if (autogd::g_route.status() == autogd::GDsolverRoute::Status::Ready)
             state = fields->replayStarted ? "PLAYING" : "READY";
 
+        std::string detail;
+        if (fields->failureReported || fields->planFailedInGame) {
+            detail = fields->failureReason;
+            if (detail.size() > 44) detail = detail.substr(0, 41) + "...";
+        }
         fields->status->setString(fmt::format(
-            "AutoGD: {} | {}",
+            "AutoGD: {} | {}{}",
             enabled ? "ON" : "OFF",
-            state
+            state,
+            detail.empty() ? "" : fmt::format(" | {}", detail)
         ).c_str());
     }
 };
