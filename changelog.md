@@ -7,3 +7,5 @@
  * Kept AutoGD's name, Settings entry, popup layout, Autopilot and HUD toggles.
  * Kept the previous native MultiNEAT/timing controller as an optional fallback.
  * Included the GDsolver MIT license in the Geode package.
+ * Limited DP search to one below-normal worker thread and cancel/join it when AutoGD is disabled or the level is exited.
+ * Excluded Geometry Dash's non-colliding anti-cheat spike from exported geometry.

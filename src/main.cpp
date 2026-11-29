@@ -2,6 +2,7 @@
 #include <Geode/binding/ButtonSprite.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 
 #include "NeuralPolicy.hpp"
@@ -436,8 +437,12 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
     out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\n";
 
     std::size_t written = 0;
+    auto* activeLayer = PlayLayer::get();
+    GameObject* antiCheatSpike = activeLayer ? activeLayer->m_anticheatSpike : nullptr;
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
-        if (!object) continue;
+        // GD creates this bookkeeping spike at the spawn point. It is never a
+        // real collision object and GDsolver explicitly leaves it out.
+        if (!object || object == antiCheatSpike) continue;
 
         const bool solid = object->m_objectType == GameObjectType::Solid;
         const bool hazard = isHazard(object->m_objectType);
@@ -517,7 +522,7 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
             activeLayer && static_cast<GJBaseGameLayer*>(activeLayer) == this;
 
         if (autogd::g_dpReplayActive && isActivePlayLayer) {
-            if (!autogd::autoPlayEnabled()) {
+            if (!autogd::autoPlayEnabled() || !autogd::dpRouteEnabled()) {
                 autogd::g_dpReplayActive = false;
                 if (autogd::g_dpButtonHeld) {
                     this->handleButton(false, 1, true);
@@ -752,6 +757,22 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (!m_player1 || !m_objects) return;
 
         if (!autogd::autoPlayEnabled()) {
+            autogd::g_dpReplayActive = false;
+            if (autogd::g_dpButtonHeld) {
+                this->handleButton(false, 1, true);
+                autogd::g_dpButtonHeld = false;
+            }
+            if (fields->dpSearchStarted &&
+                autogd::g_dpRoute.status() == autogd::GDsolverRoute::Status::Searching) {
+                autogd::g_dpRoute.cancelAndReset();
+                fields->dpSearchStarted = false;
+                fields->dpFailureReported = false;
+            }
+            if (fields->dpReplayStarted && !fields->dpReplayCompleted) {
+                fields->dpReplayStarted = false;
+                autogd::g_dpTick = 0;
+                autogd::g_dpInputIndex = 0;
+            }
             if (fields->buttonHeldByAuto) {
                 this->handleButton(false, 1, true);
                 fields->buttonHeldByAuto = false;
@@ -764,6 +785,26 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (autogd::dpRouteEnabled()) {
             this->updateGDsolverRoute();
             return;
+        }
+
+        // Switching to the old AutoGD controller stops a DP replay and frees
+        // the worker if it was still searching. Switching DP back on starts a
+        // fresh search or visibly replays the ready plan from the beginning.
+        autogd::g_dpReplayActive = false;
+        if (autogd::g_dpButtonHeld) {
+            this->handleButton(false, 1, true);
+            autogd::g_dpButtonHeld = false;
+        }
+        if (fields->dpReplayStarted && !fields->dpReplayCompleted) {
+            fields->dpReplayStarted = false;
+            autogd::g_dpTick = 0;
+            autogd::g_dpInputIndex = 0;
+        }
+        if (fields->dpSearchStarted &&
+            autogd::g_dpRoute.status() == autogd::GDsolverRoute::Status::Searching) {
+            autogd::g_dpRoute.cancelAndReset();
+            fields->dpSearchStarted = false;
+            fields->dpFailureReported = false;
         }
 
         if (m_player1->m_isDead) return;
@@ -962,6 +1003,11 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             this->handleButton(false, 1, true);
             autogd::g_dpButtonHeld = false;
         }
+        // A level change must not leave a previous level's worker or route
+        // attached to the next PlayLayer instance.
+        autogd::g_dpRoute.cancelAndReset();
+        autogd::g_dpTick = 0;
+        autogd::g_dpInputIndex = 0;
         if (fields->buttonHeldByAuto) {
             this->handleButton(false, 1, true);
             fields->buttonHeldByAuto = false;

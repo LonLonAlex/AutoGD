@@ -4,6 +4,16 @@
 // The solver runs on a worker thread; Geometry Dash is never blocked by the search.
 #include <dpcore.hpp>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+#endif
+
 #include <atomic>
 #include <cstdlib>
 #include <cstdio>
@@ -51,9 +61,13 @@ public:
             try {
                 dpcore::cancel(false);
                 std::remove(planPath.c_str());
+                // Keep the search to one worker and below normal Windows
+                // scheduling priority: it must not starve Geometry Dash's
+                // render/audio threads while the route is being found.
                 const std::vector<std::string> args{
                     "--out", planPath,
-                    "--start", startArg
+                    "--start", startArg,
+                    "--threads", "1"
                 };
                 const int rc = dpcore::solveInProcess(csv, args);
                 const auto outcome = dpcore::outcome();
@@ -104,7 +118,26 @@ public:
             }
             m_status.store(Status::Failed, std::memory_order_release);
         });
+#ifdef _WIN32
+        if (m_worker.joinable()) {
+            SetThreadPriority(m_worker.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+#endif
         return true;
+    }
+
+    // Stop a search and release its worker before the level goes away or the
+    // route mode is disabled. Join outside the mutex: the worker may need that
+    // mutex to publish its final plan/status.
+    void cancelAndReset() {
+        dpcore::cancel(true);
+        if (m_worker.joinable()) m_worker.join();
+        dpcore::cancel(false);
+
+        std::lock_guard<std::mutex> guard(m_mutex);
+        m_edges.clear();
+        m_error.clear();
+        m_status.store(Status::Idle, std::memory_order_release);
     }
 
     Status status() const {
