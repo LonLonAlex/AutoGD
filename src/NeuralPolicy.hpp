@@ -12,11 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
-#include <system_error>
 #include <vector>
 
 using namespace geode::prelude;
@@ -52,15 +50,12 @@ public:
         try {
             const auto path = geode::Mod::get()->getPersistentDir() /
                 "autogd-multineat-population-v1.state";
-            std::error_code ec;
-            if (std::filesystem::exists(path, ec) && !ec) {
-                try {
-                    m_population = std::make_unique<NEAT::Population>(path.string());
-                    log::info("AutoGD NEAT: restored generation {}, {} genomes",
-                        m_population->GetGeneration(), m_population->NumGenomes());
-                } catch (const std::exception& e) {
-                    log::error("AutoGD NEAT checkpoint load failed: {}", e.what());
-                }
+            try {
+                m_population = std::make_unique<NEAT::Population>(path.string());
+                log::info("AutoGD NEAT: restored generation {}, {} genomes",
+                    m_population->GetGeneration(), m_population->NumGenomes());
+            } catch (const std::exception& e) {
+                log::info("AutoGD NEAT: no usable saved population yet ({})", e.what());
             }
             if (!m_population) createPopulation();
             loadStats();
