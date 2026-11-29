@@ -1,8 +1,8 @@
-# AutoGD 0.6.0
+# AutoGD 0.7.0
 
- * Added the original GeoDashML ActorCritic and PPO source files unchanged.
- * Connected AutoGD's existing gameplay observations and outcomes to the
-   upstream ActorCritic, RolloutBuffer, GAE and PPO.update API.
- * Added Python worker startup, persistent upstream policy/Adam state and
-   resumable rollout storage.
- * Preserved AutoGD's name, settings panel, object scanner and timing fallback.
+ * Removed the Python/PyTorch worker, runtime dependency and packaged Python sources.
+ * Integrated the native C++ MultiNEAT2 NEAT library into the Geode build.
+ * Added per-attempt genome fitness evaluation, speciation, selection, mutation,
+   crossover and generation evolution.
+ * Added persistent population and training-stat checkpoints.
+ * Kept the AutoGD name, Settings UI, gameplay object scanner and timing calibration.
