@@ -655,7 +655,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         const float decisionDistance = std::clamp(
             fields->targetJumpDistance, 8.0f, 320.0f
         );
-        bool ppoSelectedJump = false;
+        bool policySelectedJump = false;
         if (nearestDistance > decisionDistance &&
             nearestDistance <= decisionDistance + 64.0f) {
             if (fields->observationCooldown <= 0) {
@@ -664,7 +664,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 );
                 fields->lastProbability = jumpSignal;
                 fields->observationCooldown = autogd::ObservationIntervalFrames;
-                ppoSelectedJump = jumpSignal >= 0.5f;
+                policySelectedJump = jumpSignal >= 0.5f;
             } else {
                 --fields->observationCooldown;
             }
@@ -672,7 +672,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             --fields->observationCooldown;
         }
 
-        if (!ppoSelectedJump && nearestDistance > decisionDistance) return;
+        if (!policySelectedJump && nearestDistance > decisionDistance) return;
         fields->jumpState = state;
         fields->jumpDistance = nearestDistance;
         fields->hasJumpState = true;
@@ -684,7 +684,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         log::info(
             "AutoGDLevels: {} jump p={:.3f}, objectType={}, distance={:.1f}, "
             "MultiNEAT decisions={}, updates={}",
-            ppoSelectedJump ? "MultiNEAT NEAT" : "timing fallback",
+            policySelectedJump ? "MultiNEAT NEAT" : "timing fallback",
             fields->lastProbability,
             static_cast<unsigned int>(nearest->m_objectType),
             nearestDistance,

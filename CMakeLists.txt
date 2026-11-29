@@ -22,7 +22,7 @@ FetchContent_MakeAvailable(MultiNEAT2)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
-target_link_libraries(${PROJECT_NAME} PRIVATE MultiNEAT::multineat)
+target_link_libraries(${PROJECT_NAME} MultiNEAT::multineat)
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "GEODE_SDK is not set. Install the Geode SDK with the Geode CLI first.")
