@@ -589,12 +589,12 @@ public:
             }
         }
 
-        // The caller can continue operating if storage is unavailable;
-        // the next level update or quit will retry the persistent save.
-        (void)save();
+        // Batch disk writes during gameplay; reset/quit still flushes the
+        // latest entries immediately.
+        if (++m_pendingChanges >= 8) (void)save();
     }
 
-    bool save() const {
+    bool save() {
         geode::ByteVector bytes;
         constexpr std::size_t EntryBytes =
             sizeof(std::uint64_t) + sizeof(std::uint32_t) +
@@ -617,7 +617,9 @@ public:
             geode::Mod::get()->getPersistentDir() / "autogd-timing-v2.bin",
             bytes
         );
-        return result.isOk();
+        const bool saved = result.isOk();
+        if (saved) m_pendingChanges = 0;
+        return saved;
     }
 
     std::size_t patternCount() const { return m_entries.size(); }
@@ -627,6 +629,7 @@ private:
     static constexpr std::uint32_t FileVersion = 2;
 
     std::vector<TimingEntry> m_entries;
+    std::size_t m_pendingChanges = 0;
 
     const TimingEntry* find(std::uint64_t signature) const {
         auto it = std::find_if(
