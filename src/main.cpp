@@ -85,6 +85,7 @@ struct OfficialBatchScan {
     std::ofstream report;
     std::string reportPath;
     std::chrono::steady_clock::time_point levelStartedAt{};
+    std::chrono::steady_clock::time_point advanceAt{};
 };
 
 OfficialBatchScan g_batchScan;
@@ -772,7 +773,17 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             return;
         }
 
-        if (autogd::g_batchScan.advancePending) return;
+        if (autogd::g_batchScan.active && autogd::g_batchScan.advancePending) {
+            // Advance from the live PlayLayer update loop. Cocos actions can be
+            // paused/stopped during level-completion transitions, leaving the
+            // old CCSequence callback pending forever.
+            if (std::chrono::steady_clock::now() >= autogd::g_batchScan.advanceAt) {
+                log::info("AutoGD official scan: update-loop advance fired for {}",
+                          autogd::currentBatchLevelLabel());
+                this->advanceBatchScan();
+            }
+            return;
+        }
 
         if (fields->replayCompleted) {
             if (autogd::g_batchScan.active)
@@ -1070,6 +1081,8 @@ private:
         const float batchPercent = m_player1 ? getCurrentPercent() : 0.0f;
         autogd::writeBatchRow(result, details, batchPercent, autogd::g_replayTick);
         autogd::g_batchScan.advancePending = true;
+        autogd::g_batchScan.advanceAt =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
         this->hideLoadingScreen();
 
         autogd::g_replayActive = false;
@@ -1078,11 +1091,8 @@ private:
             autogd::g_replayButtonHeld = false;
         }
 
-        this->runAction(CCSequence::create(
-            CCDelayTime::create(0.25f),
-            CCCallFunc::create(this, callfunc_selector(AutoGDPlayLayer::advanceBatchScan)),
-            nullptr
-        ));
+        log::info("AutoGD official scan: queued update-loop advance for {}",
+                  autogd::currentBatchLevelLabel());
     }
 
     void advanceBatchScan() {
