@@ -32,12 +32,14 @@ constexpr int ObservationIntervalFrames = 2;
 
 void ensurePolicyLoaded() {
     if (g_policyLoaded) return;
-    const bool policyLoaded = g_policy.load();
+    const bool dpEnabled = Mod::get()->getSavedValue<bool>("learn-from-attempts", true);
+    const bool policyLoaded = dpEnabled ? false : g_policy.load();
     const bool timingRestored = g_timing.load();
     g_policyLoaded = true;
     log::info(
-        "AutoGD: native C++ MultiNEAT {} ; timing calibration {} ({} patterns)",
-        policyLoaded ? "ready" : "failed",
+        "AutoGD: GDsolver DP {} ; NEAT fallback {} ; timing calibration {} ({} patterns)",
+        dpEnabled ? "selected" : "disabled",
+        policyLoaded ? "ready" : "not loaded",
         timingRestored ? "restored" : "new",
         g_timing.patternCount()
     );
@@ -535,7 +537,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AI scans upcoming level objects",
+            "Searches a route and verifies it in the game",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -543,7 +545,7 @@ protected:
         m_mainLayer->addChild(description);
 
         this->addToggle("Autopilot", "auto-play", true, 145.0f);
-        this->addToggle("Learn from attempts", "learn-from-attempts", true, 108.0f);
+        this->addToggle("GDsolver DP route", "learn-from-attempts", true, 108.0f);
         this->addToggle("Show in-game stats", "show-status", true, 71.0f);
 
         m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
@@ -568,14 +570,16 @@ protected:
     void refreshStats() {
         if (!m_statsLabel) return;
 
+        const auto status = autogd::g_dpRoute.status();
+        const char* statusText =
+            status == autogd::GDsolverRoute::Status::Searching ? "SEARCHING" :
+            status == autogd::GDsolverRoute::Status::Ready ? "PLAN READY" :
+            status == autogd::GDsolverRoute::Status::Failed ? "NO ROUTE" : "IDLE";
         m_statsLabel->setString(fmt::format(
-            "Native NEAT: {} | Generation: {}\nAttempts: {} | Passed: {} | Deaths: {}",
-            autogd::g_policy.runtimeFailed() ? "FAILED" :
-                (autogd::g_policy.runtimeReady() ? "READY" : "LOADING"),
-            autogd::g_policy.updateCount(),
-            autogd::g_policy.attemptCount(),
-            autogd::g_policy.passedObstacleCount(),
-            autogd::g_policy.failureCount()
+            "GDsolver DP: {} | Inputs: {}\\nTiming patterns: {}",
+            statusText,
+            autogd::g_dpRoute.edges().size(),
+            autogd::g_timing.patternCount()
         ).c_str());
     }
 
@@ -681,6 +685,15 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         float jumpDistance = 0.0f;
         autogd::State jumpState{};
         float lastProbability = 0.0f;
+        bool dpSearchStarted = false;
+        bool dpReplayStarted = false;
+        bool dpReplayCompleted = false;
+        bool dpPlanFailedInGame = false;
+        bool dpFailureReported = false;
+        std::size_t dpInputIndex = 0;
+        float dpStartX = -1.29825f;
+        float dpDxPerTick = 1.29825f;
+        std::string dpFailureText;
     };
 
     void postUpdate(float dt) {
@@ -699,13 +712,28 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
         }
 
-        if (!m_player1 || m_player1->m_isDead || !m_objects) return;
+        if (!m_player1 || !m_objects) return;
+
+        if (!autogd::autoPlayEnabled()) {
+            if (fields->buttonHeldByAuto) {
+                this->handleButton(false, 1, true);
+                fields->buttonHeldByAuto = false;
+            }
+            return;
+        }
+
+        // GDsolver's reachability route is the primary controller. The
+        // existing NEAT/timing controller remains available as a fallback.
+        if (autogd::dpRouteEnabled()) {
+            this->updateGDsolverRoute();
+            return;
+        }
+
+        if (m_player1->m_isDead) return;
         this->ensureLevelMapSignature();
 
         // Finish the previous obstacle before observing the next one.
         this->confirmPassedTarget();
-
-        if (!autogd::autoPlayEnabled()) return;
 
         // Cube uses a one-tick click; Robot can use learned variable press
         // lengths. Continuous flight modes still need a separate flight
@@ -846,6 +874,18 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             this->finishTarget(false);
         }
         if (player == m_player1) {
+            if (autogd::dpRouteEnabled() && fields->dpReplayStarted) {
+                fields->dpPlanFailedInGame = true;
+                fields->dpReplayStarted = false;
+                if (fields->buttonHeldByAuto) {
+                    this->handleButton(false, 1, true);
+                    fields->buttonHeldByAuto = false;
+                }
+                log::warn(
+                    "AutoGD: GDsolver plan did not survive live replay ({:.2f}%); it will not be marked as a clear",
+                    getCurrentPercent()
+                );
+            }
             autogd::g_policy.endAttempt(getCurrentPercent(), false);
         }
         PlayLayer::destroyPlayer(player, object);
@@ -881,6 +921,121 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
     }
 
 private:
+    void updateGDsolverRoute() {
+        auto* fields = m_fields.self();
+        using RouteStatus = autogd::GDsolverRoute::Status;
+
+        auto status = autogd::g_dpRoute.status();
+        autogd::g_dpRoute.joinIfFinished();
+        status = autogd::g_dpRoute.status();
+
+        if (fields->dpPlanFailedInGame || fields->dpReplayCompleted ||
+            fields->dpFailureReported) return;
+
+        // Search from the true beginning of a supported static cube level.
+        // The player may run/die while the worker searches; the accepted plan
+        // is replayed visibly from the start afterwards.
+        if (status == RouteStatus::Idle && !fields->dpSearchStarted) {
+            if (m_player1->m_isShip || m_player1->m_isBird ||
+                m_player1->m_isBall || m_player1->m_isDart ||
+                m_player1->m_isRobot || m_player1->m_isSpider ||
+                m_player1->m_isSwing || m_isPlatformer) {
+                fields->dpFailureText = "This first DP build supports classic cube levels only";
+                fields->dpFailureReported = true;
+                log::warn("AutoGD: {}", fields->dpFailureText);
+                return;
+            }
+
+            std::string csv;
+            std::string reason;
+            if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, reason)) {
+                fields->dpFailureText = reason;
+                fields->dpFailureReported = true;
+                log::warn("AutoGD: GDsolver route unavailable: {}", reason);
+                return;
+            }
+
+            // GDsolver's cube defaults: normal size, normal gravity, floor at
+            // y=105, no held input, standard 0.9 speed.
+            fields->dpStartX = -1.29825f;
+            fields->dpDxPerTick = 1.29825f;
+            const std::string startArg =
+                "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
+            const auto outputPath = (Mod::get()->getPersistentDir() /
+                "autogd-gdsolver-plan.txt").string();
+
+            if (!autogd::g_dpRoute.start(csv, outputPath, startArg)) {
+                fields->dpFailureText = "Could not start the GDsolver worker";
+                fields->dpFailureReported = true;
+                log::warn("AutoGD: {}", fields->dpFailureText);
+                return;
+            }
+
+            fields->dpSearchStarted = true;
+            log::info(
+                "AutoGD: GDsolver DP started for a static cube level ({} level objects)",
+                m_objects->count()
+            );
+            return;
+        }
+
+        if (status == RouteStatus::Searching) return;
+
+        if (status == RouteStatus::Failed) {
+            fields->dpFailureText = autogd::g_dpRoute.error();
+            fields->dpFailureReported = true;
+            log::warn("AutoGD: GDsolver did not produce a route: {}",
+                fields->dpFailureText);
+            return;
+        }
+
+        if (status != RouteStatus::Ready) return;
+
+        if (!fields->dpReplayStarted) {
+            if (fields->buttonHeldByAuto) {
+                this->handleButton(false, 1, true);
+                fields->buttonHeldByAuto = false;
+            }
+
+            // Reset the real level and play the plan at ordinary game speed.
+            PlayLayer::resetLevel();
+            fields->releaseFramesRemaining = 0;
+            fields->dpInputIndex = 0;
+            fields->dpReplayStarted = true;
+            log::info(
+                "AutoGD: visibly replaying GDsolver plan ({} input edges)",
+                autogd::g_dpRoute.edges().size()
+            );
+            return;
+        }
+
+        if (m_player1->m_isDead) return;
+
+        const auto& edges = autogd::g_dpRoute.edges();
+        const float dx = std::max(fields->dpDxPerTick, 0.01f);
+        const auto tick = static_cast<long long>(std::max(
+            0.0f,
+            std::floor((m_player1->getPositionX() - fields->dpStartX) / dx + 0.001f)
+        ));
+
+        while (fields->dpInputIndex < edges.size() &&
+               edges[fields->dpInputIndex].tick <= tick) {
+            const bool down = edges[fields->dpInputIndex].down;
+            this->handleButton(down, 1, true);
+            fields->buttonHeldByAuto = down;
+            ++fields->dpInputIndex;
+        }
+
+        if (getCurrentPercent() >= 100.0f) {
+            if (fields->buttonHeldByAuto) {
+                this->handleButton(false, 1, true);
+                fields->buttonHeldByAuto = false;
+            }
+            fields->dpReplayCompleted = true;
+            log::info("AutoGD: GDsolver plan reached 100% in the live game");
+        }
+    }
+
     void ensureLevelMapSignature() {
         auto* fields = m_fields.self();
         if (!m_objects) return;
@@ -980,12 +1135,16 @@ private:
         fields->status->setVisible(show);
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
+        const auto dpStatus = autogd::g_dpRoute.status();
+        const char* engine =
+            dpStatus == autogd::GDsolverRoute::Status::Searching ? "DP SEARCH" :
+            dpStatus == autogd::GDsolverRoute::Status::Ready ? "DP REPLAY" :
+            dpStatus == autogd::GDsolverRoute::Status::Failed ? "DP FAILED" : "DP IDLE";
         fields->status->setString(fmt::format(
-            "AutoGD: {} | NEAT G{} | TRY {} | P {:.2f}",
+            "AutoGD: {} | {} | inputs {}",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
-            autogd::g_policy.updateCount(),
-            autogd::g_policy.attemptCount(),
-            fields->lastProbability
+            autogd::dpRouteEnabled() ? engine : "NEAT",
+            autogd::g_dpRoute.edges().size()
         ).c_str());
     }
 };
