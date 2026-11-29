@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "developer": "AutoGD Project",
-  "description": "AutoGD autopilot with native C++ NEAT neuroevolution training.",
+  "description": "AutoGD with native GDsolver DP route planning and visible in-game replay.",
   "tags": [
     "gameplay",
     "utility",
@@ -15,7 +15,8 @@
   ],
   "resources": {
     "files": [
-      "resources/MultiNEAT-LICENSE.txt"
+      "resources/MultiNEAT-LICENSE.txt",
+      "resources/GDsolver-LICENSE.txt"
     ]
   }
 }
