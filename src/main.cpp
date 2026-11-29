@@ -709,6 +709,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         bool planFailedInGame = false;
         bool failureReported = false;
         bool batchPracticeEnabled = false;
+        bool waitingDiagnosticLogged = false;
+        int idleRecoveryCount = 0;
         std::string failureReason;
         int statusCounter = 0;
     };
@@ -742,7 +744,22 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
         this->updateStatusText();
 
-        if (!m_player1 || !m_objects) return;
+        // Do not silently leave the batch tester displaying IDLE when the new
+        // PlayLayer has not finished creating its player/object array.
+        if (!m_player1 || !m_objects) {
+            if (autogd::g_batchScan.active && !fields->waitingDiagnosticLogged) {
+                log::warn(
+                    "AutoGD {} is waiting for level initialization: player={}, objects={}, advancePending={}",
+                    autogd::currentBatchLevelLabel(),
+                    m_player1 != nullptr,
+                    m_objects != nullptr,
+                    autogd::g_batchScan.advancePending
+                );
+                fields->waitingDiagnosticLogged = true;
+            }
+            return;
+        }
+        fields->waitingDiagnosticLogged = false;
 
         if (!autogd::autoPlayEnabled()) {
             if (autogd::g_batchScan.active) {
@@ -774,7 +791,24 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         autogd::g_route.joinIfFinished();
-        const auto status = autogd::g_route.status();
+        auto status = autogd::g_route.status();
+
+        // If a scene transition cancelled the shared worker after this
+        // PlayLayer marked its search as started, recover instead of displaying
+        // IDLE forever. A bounded retry avoids an endless restart loop.
+        if (status == autogd::GDsolverRoute::Status::Idle &&
+            fields->searchStarted && !fields->replayStarted &&
+            fields->idleRecoveryCount < 2) {
+            ++fields->idleRecoveryCount;
+            fields->searchStarted = false;
+            log::warn(
+                "AutoGD {} detected an unexpected Idle solver; restarting search (recovery {}/2)",
+                autogd::g_batchScan.active
+                    ? autogd::currentBatchLevelLabel()
+                    : "single-level run",
+                fields->idleRecoveryCount
+            );
+        }
 
         if (status == autogd::GDsolverRoute::Status::Idle && !fields->searchStarted) {
             const auto batchLabel = autogd::currentBatchLevelLabel();
@@ -1225,15 +1259,23 @@ private:
         fields->status->setVisible(show && !fields->loadingScreenVisible);
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
+        const auto solverStatus = autogd::g_route.status();
         const char* state = "IDLE";
         if (!enabled) state = "OFF";
         else if (fields->replayCompleted) state = "COMPLETE";
         else if (fields->planFailedInGame) state = "FAILED";
         else if (fields->failureReported) state = "UNAVAILABLE";
-        else if (autogd::g_route.status() == autogd::GDsolverRoute::Status::Searching)
+        else if (autogd::g_batchScan.active && autogd::g_batchScan.advancePending)
+            state = "SWITCHING";
+        else if (!m_player1) state = "WAIT_PLAYER";
+        else if (!m_objects) state = "WAIT_OBJECTS";
+        else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
             state = "SEARCHING";
-        else if (autogd::g_route.status() == autogd::GDsolverRoute::Status::Ready)
+        else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
             state = fields->replayStarted ? "PLAYING" : "READY";
+        else if (solverStatus == autogd::GDsolverRoute::Status::Idle &&
+                 fields->searchStarted)
+            state = "RECOVERING";
 
         std::string detail;
         if (fields->failureReported || fields->planFailedInGame)
