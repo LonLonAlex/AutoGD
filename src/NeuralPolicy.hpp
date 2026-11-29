@@ -84,6 +84,7 @@ public:
             auto& genome = m_population->AccessGenomeByID(m_currentGenomeId);
             genome.BuildPhenotype(m_network);
             m_network.Flush();
+            m_inputBuffer.resize(State{}.size());
             m_activationSteps = std::clamp(
                 static_cast<unsigned int>(genome.GetDepth()) + 1u, 2u, 16u);
             m_attemptProgress = 0.0f;
@@ -113,14 +114,16 @@ public:
     float predict(const State& state, bool train = true) {
         if (!m_attemptActive && !beginAttempt(train)) return 0.5f;
         try {
-            std::vector<double> input;
-            input.reserve(state.size());
-            for (float value : state) {
-                if (!std::isfinite(value)) value = 0.0f;
-                input.push_back(static_cast<double>(
-                    std::clamp(value, -1.0f, 1.0f)));
+            if (m_inputBuffer.size() != state.size()) {
+                m_inputBuffer.resize(state.size());
             }
-            m_network.InputExact(input);
+            for (std::size_t i = 0; i < state.size(); ++i) {
+                float value = state[i];
+                if (!std::isfinite(value)) value = 0.0f;
+                m_inputBuffer[i] = static_cast<double>(
+                    std::clamp(value, -1.0f, 1.0f));
+            }
+            m_network.InputExact(m_inputBuffer);
             m_network.ActivateSteps(m_activationSteps);
             const auto output = m_network.Output();
             if (output.empty() || !std::isfinite(output.front()))
@@ -256,6 +259,7 @@ private:
 
     std::unique_ptr<NEAT::Population> m_population;
     NEAT::NeuralNetwork m_network;
+    std::vector<double> m_inputBuffer;
     int m_currentGenomeId = -1;
     unsigned int m_activationSteps = 2;
     bool m_loaded = false;
