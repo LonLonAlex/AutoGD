@@ -844,6 +844,9 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             fields->failureReported = true;
             log::warn("AutoGD: no usable route was produced: {}", fields->failureReason);
             this->hideLoadingScreen();
+            if (autogd::g_batchScan.active) {
+                this->finishBatchTest(fields, "NO_ROUTE", fields->failureReason);
+            }
             this->updateStatusText();
             return;
         }
