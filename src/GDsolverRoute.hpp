@@ -55,11 +55,15 @@ public:
         m_error.clear();
         m_edges.clear();
 
+        // Clear cancellation on the caller thread before the worker exists.
+        // Clearing it inside the worker races with an immediate cancelAndReset().
+        dpcore::cancel(false);
         m_worker = std::thread([this, csv = std::move(csv),
                                 planPath = std::move(planPath),
                                 startArg = std::move(startArg)]() mutable {
             try {
-                dpcore::cancel(false);
+                // Cancellation is owned by start()/cancelAndReset(); do not
+                // clear it here, or an immediate disable could be lost.
                 std::remove(planPath.c_str());
                 // Keep the search to one worker and below normal Windows
                 // scheduling priority: it must not starve Geometry Dash's
