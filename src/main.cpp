@@ -845,7 +845,13 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             log::warn("AutoGD: no usable route was produced: {}", fields->failureReason);
             this->hideLoadingScreen();
             if (autogd::g_batchScan.active) {
-                this->finishBatchTest(fields, "NO_ROUTE", fields->failureReason);
+                const bool solverRejectedFormat =
+                    fields->failureReason.rfind("Unsupported level:", 0) == 0;
+                this->finishBatchTest(
+                    fields,
+                    solverRejectedFormat ? "UNAVAILABLE" : "NO_ROUTE",
+                    fields->failureReason
+                );
             }
             this->updateStatusText();
             return;
