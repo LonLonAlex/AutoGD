@@ -396,6 +396,12 @@ bool isHazard(GameObjectType type) {
         type == GameObjectType::AnimatedHazard;
 }
 
+bool isPlatformerSolid(GameObjectType type) {
+    return type == GameObjectType::Solid ||
+        type == GameObjectType::Breakable ||
+        type == GameObjectType::Slope;
+}
+
 bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
                           std::string& reason) {
     if (!layer || !layer->m_player1 || !layer->m_objects) {
@@ -493,7 +499,7 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
         if (isHazard(object->m_objectType)) {
             world.hazards.push_back(box);
             world.maxY = std::max(world.maxY, box.top + 300.0);
-        } else if (object->m_isSolid) {
+        } else if (isPlatformerSolid(object->m_objectType)) {
             world.solids.push_back(box);
             world.maxY = std::max(world.maxY, box.top + 300.0);
             world.minY = std::min(world.minY, box.bottom - 300.0);
