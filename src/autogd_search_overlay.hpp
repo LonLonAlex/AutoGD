@@ -145,8 +145,10 @@ inline void update(cocos2d::CCNode* gameLayer) {
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
         now - startedAt
     ).count();
-    if (auto* time = label(root, "autogd-search-time"))
-        time->setString(fmt::format("SEARCH TIME: {} SEC", elapsed));
+    if (auto* time = label(root, "autogd-search-time")) {
+        const auto text = fmt::format("SEARCH TIME: {} SEC", elapsed);
+        time->setString(text.c_str());
+    }
 
     const auto progress = dpbridge::progress();
     const double safeLevelLength = PlayLayer::get()
@@ -176,29 +178,34 @@ inline void update(cocos2d::CCNode* gameLayer) {
         else phase = "VERIFYING ROUTE";
     }
     if (auto* state = label(root, "autogd-search-phase")) {
-        state->setString(fmt::format("ITERATION {}  |  {}",
-                                     p1::g_hudIter, phase));
+        const auto text = fmt::format("ITERATION {}  |  {}",
+                                      p1::g_hudIter, phase);
+        state->setString(text.c_str());
     }
     if (auto* level = label(root, "autogd-level-progress-label")) {
-        level->setString(fmt::format("LEVEL VERIFIED {:5.1f}%  |  X {:.0f} / {:.0f}",
-                                      levelFraction * 100.0, levelX, safeLevelLength));
+        const auto text = fmt::format("LEVEL VERIFIED {:5.1f}%  |  X {:.0f} / {:.0f}",
+                                      levelFraction * 100.0, levelX, safeLevelLength);
+        level->setString(text.c_str());
     }
     if (auto* search = label(root, "autogd-search-progress-label")) {
         if (tickHorizon > tickFrom) {
-            search->setString(fmt::format("SEARCH {:5.1f}%  |  TICK {} / {}",
-                                          searchFraction * 100.0, tick, tickHorizon));
+            const auto text = fmt::format("SEARCH {:5.1f}%  |  TICK {} / {}",
+                                          searchFraction * 100.0, tick, tickHorizon);
+            search->setString(text.c_str());
         } else if (p1::dpsolve::jobInFlight()) {
-            search->setString(fmt::format("REPAIR ROUND {}  |  ANCHOR {}",
-                                          p1::dpsolve::g_iter, p1::g_hudAnchorT));
+            const auto text = fmt::format("REPAIR ROUND {}  |  ANCHOR {}",
+                                          p1::dpsolve::g_iter, p1::g_hudAnchorT);
+            search->setString(text.c_str());
         } else {
             search->setString("VERIFYING ROUTE");
         }
     }
     if (auto* details = label(root, "autogd-search-details")) {
-        details->setString(fmt::format(
+        const auto text = fmt::format(
             "ACTIVE STATES: {}  |  ANCHOR: {}  |  DEEPEST TICK: {}",
             progress.alive, p1::g_hudAnchorT, p1::dpsolve::g_bestDeath
-        ));
+        );
+        details->setString(text.c_str());
     }
 
     const float barWidth = panelWidth - 56.0f;
