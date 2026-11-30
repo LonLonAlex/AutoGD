@@ -1,3 +1,9 @@
+# AutoGD 0.9.22 test
+
+- Added the original GDsolver mod's safe full-level horizon calculation for in-process solves.
+- Added a no-progress watchdog: after 180 seconds without a new solver tick, or 300 seconds without entering the DP search phase, AutoGD requests cancellation and reports the reason.
+- The Solving screen now displays live tick progress, percentage, and active states.
+
 # AutoGD 0.9.21 test
 
 - Replaced the reduced level export with a port of the pinned GDsolver mod's object and trigger exporters.

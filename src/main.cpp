@@ -37,7 +37,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.21-test";
+constexpr char const* kVersion = "0.9.22-test";
 
 GDsolverRoute g_route;
 
@@ -391,6 +391,12 @@ bool buildStaticCubeLevelCsv(
             : stats.unsupported;
         return false;
     }
+    // Match the original mod's safe whole-level default: one tick per level
+    // pixel plus a 2,000-tick margin, with a minimum of 3,000 ticks.
+    files.horizon = std::max<long long>(
+        3000LL,
+        static_cast<long long>(std::ceil(std::max(0.0, stats.maxX))) + 2000LL
+    );
     return true;
 }
 
@@ -519,7 +525,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.21 TEST | Official-level diagnostics",
+            "AutoGD 0.9.22 TEST | Solver watchdog",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -857,6 +863,12 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         if (status == autogd::GDsolverRoute::Status::Searching) {
+            // GDsolver publishes its current tick every search layer. Cancel a
+            // worker only after it has truly stopped advancing.
+            if (autogd::g_route.checkWatchdog(
+                    std::chrono::seconds(180), std::chrono::seconds(300))) {
+                log::warn("AutoGD: solver watchdog requested cancellation");
+            }
             autogd::g_searchFreezeRequested = true;
             this->updateLoadingTimer();
             this->updateStatusText();
@@ -1150,7 +1162,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.21-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.22-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -1247,18 +1259,23 @@ private:
 
         const auto progress = autogd::g_route.progress();
         if (fields->loadingProgress) {
-            if (progress.running) {
+            if (autogd::g_route.watchdogTriggered()) {
+                fields->loadingProgress->setString("NO PROGRESS - CANCELLING SEARCH");
+            } else if (progress.running) {
                 const auto ticksDone = std::max<long long>(0, progress.tick - progress.from);
                 const auto ticksTotal = std::max<long long>(0, progress.horizon - progress.from);
                 fields->loadingProgress->setString(
                     ticksTotal > 0
-                        ? fmt::format("TICKS: {} / {} | ACTIVE STATES: {}",
-                                      ticksDone, ticksTotal, progress.alive).c_str()
-                        : fmt::format("TICK: {} | ACTIVE STATES: {}",
+                        ? fmt::format("TICKS: {} / {} ({:.0f}%) | STATES: {}",
+                                      ticksDone, ticksTotal,
+                                      100.0 * static_cast<double>(ticksDone) /
+                                          static_cast<double>(ticksTotal),
+                                      progress.alive).c_str()
+                        : fmt::format("TICK: {} | STATES: {}",
                                       progress.tick, progress.alive).c_str()
                 );
             } else {
-                fields->loadingProgress->setString("STARTING SOLVER...");
+                fields->loadingProgress->setString("PREPARING SOLVER INPUTS...");
             }
         }
     }

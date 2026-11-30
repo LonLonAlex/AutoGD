@@ -15,6 +15,7 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
@@ -41,6 +42,7 @@ struct DPInputEdge {
 // inputs as the official GDsolver mod's menu-Solve path.
 struct GDsolverFiles {
     std::string dataDir;
+    long long horizon = 0;
     std::string triggers;
     std::string objectGroups;
     std::string triggerExtensions;
@@ -87,6 +89,14 @@ public:
         m_status.store(Status::Searching, std::memory_order_release);
         m_error.clear();
         m_edges.clear();
+        m_startedAt = std::chrono::steady_clock::now();
+        m_lastProgressAt = m_startedAt;
+        m_lastProgressTick = -1;
+        m_progressSeen = false;
+        m_progressWasRunning = false;
+        m_watchdogReason.clear();
+        m_watchdogTriggered.store(false, std::memory_order_release);
+        if (files.horizon <= 0) files.horizon = 3000;
 
         // Clear cancellation on the caller thread before the worker exists.
         // Clearing it inside the worker races with an immediate cancelAndReset().
@@ -140,6 +150,8 @@ public:
                     "--rotgameplay", rotGameplayPath,
                     "--levelflags", levelFlagsPath,
                     "--start", startArg,
+                    // Original GDsolver's safe full-level bound.
+                    "--horizon", std::to_string(files.horizon),
 
                     // Same base profile as the original mod: 8 workers, a
                     // bounded 2,000-state frontier and a 125-state cap ladder.
@@ -185,6 +197,12 @@ public:
                 const int rc = dpcore::solveInProcess(csv, args);
                 const auto outcome = dpcore::outcome();
 
+                if (m_watchdogTriggered.load(std::memory_order_acquire)) {
+                    m_error = m_watchdogReason;
+                    m_status.store(Status::Failed, std::memory_order_release);
+                    return;
+                }
+
                 std::vector<DPInputEdge> edges;
                 if (rc == 0 && outcome.verdict == dpcore::OutcomeSolved &&
                     !outcome.horizonCut) {
@@ -223,6 +241,8 @@ public:
                         return;
                     }
                     m_error = "DP returned a solved result but did not write a readable input plan";
+                } else if (outcome.verdict == dpcore::OutcomeCancelled) {
+                    m_error = "GDsolver search was cancelled before it produced a route";
                 } else if (!outcome.unsupported.empty()) {
                     m_error = "Unsupported level: " + outcome.unsupported;
                 } else {
@@ -238,9 +258,11 @@ public:
                     m_error = error.str();
                 }
             } catch (const std::exception& e) {
-                m_error = e.what();
+                m_error = m_watchdogTriggered.load(std::memory_order_acquire)
+                    ? m_watchdogReason : e.what();
             } catch (...) {
-                m_error = "Unknown GDsolver error";
+                m_error = m_watchdogTriggered.load(std::memory_order_acquire)
+                    ? m_watchdogReason : "Unknown GDsolver error";
             }
             m_status.store(Status::Failed, std::memory_order_release);
         });
@@ -262,6 +284,10 @@ public:
         std::lock_guard<std::mutex> guard(m_mutex);
         m_edges.clear();
         m_error.clear();
+        m_watchdogReason.clear();
+        m_watchdogTriggered.store(false, std::memory_order_release);
+        m_progressSeen = false;
+        m_progressWasRunning = false;
         m_status.store(Status::Idle, std::memory_order_release);
     }
 
@@ -281,6 +307,50 @@ public:
         return dpcore::progress();
     }
 
+    // The core publishes its tick every search layer. Cancel only after a long
+    // period without a tick, so slow but active searches are allowed to continue.
+    bool checkWatchdog(std::chrono::seconds noProgressTimeout,
+                       std::chrono::seconds startupTimeout) {
+        if (status() != Status::Searching ||
+            m_watchdogTriggered.load(std::memory_order_acquire))
+            return false;
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto p = progress();
+        if (p.running) {
+            if (!m_progressSeen || !m_progressWasRunning ||
+                p.tick != m_lastProgressTick) {
+                m_progressSeen = true;
+                m_lastProgressTick = p.tick;
+                m_lastProgressAt = now;
+            }
+            m_progressWasRunning = true;
+        } else {
+            m_progressWasRunning = false;
+        }
+
+        std::string reason;
+        if (!m_progressSeen && now - m_startedAt >= startupTimeout) {
+            reason = "GDsolver did not enter its search phase within " +
+                std::to_string(startupTimeout.count()) + " seconds";
+        } else if (m_progressSeen && now - m_lastProgressAt >= noProgressTimeout) {
+            reason = "GDsolver made no tick progress for " +
+                std::to_string(noProgressTimeout.count()) + " seconds (tick " +
+                std::to_string(p.tick) + ", active states " +
+                std::to_string(p.alive) + ")";
+        }
+
+        if (reason.empty()) return false;
+        m_watchdogReason = std::move(reason);
+        m_watchdogTriggered.store(true, std::memory_order_release);
+        dpcore::cancel(true);
+        return true;
+    }
+
+    bool watchdogTriggered() const {
+        return m_watchdogTriggered.load(std::memory_order_acquire);
+    }
+
     void joinIfFinished() {
         if (status() != Status::Searching && m_worker.joinable()) {
             std::lock_guard<std::mutex> guard(m_mutex);
@@ -294,6 +364,13 @@ private:
     std::atomic<Status> m_status{Status::Idle};
     std::vector<DPInputEdge> m_edges;
     std::string m_error;
+    std::chrono::steady_clock::time_point m_startedAt{};
+    std::chrono::steady_clock::time_point m_lastProgressAt{};
+    long long m_lastProgressTick = -1;
+    bool m_progressSeen = false;
+    bool m_progressWasRunning = false;
+    std::string m_watchdogReason;
+    std::atomic<bool> m_watchdogTriggered{false};
 };
 
 } // namespace autogd
