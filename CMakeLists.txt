@@ -49,14 +49,31 @@ set(GDSOLVER_AUTOGD_PATCH_DIR "${CMAKE_CURRENT_BINARY_DIR}/gdsolver-search-only"
 file(MAKE_DIRECTORY "${GDSOLVER_AUTOGD_PATCH_DIR}/mod")
 
 file(READ "${GDSOLVER_MOD_DIR}/hooks_gamelayer.cpp" GDSOLVER_GAMELAYER_SOURCE)
+# The AutoGD HUD is called from the same game-update frame boundary as the
+# original GDsolver HUD. This matters: PlayLayer::postUpdate can be delayed by
+# native fast batches, while this hook returns to the renderer every frame budget.
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/autogd_search_overlay.hpp"
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/autogd_search_overlay.hpp"
+    COPYONLY
+)
 string(REPLACE
-    "updateOverlays(this);"
-    "/* GDsolver HUD intentionally disabled; AutoGD owns the screen. */"
-    GDSOLVER_GAMELAYER_PATCHED
+    "#include \"mod/replaystep.hpp\""
+    "#include \"mod/replaystep.hpp\"\\n#include \"autogd_search_overlay.hpp\""
+    GDSOLVER_GAMELAYER_WITH_AUTOGD_OVERLAY
     "${GDSOLVER_GAMELAYER_SOURCE}"
 )
-if (GDSOLVER_GAMELAYER_PATCHED STREQUAL GDSOLVER_GAMELAYER_SOURCE)
-    message(FATAL_ERROR "Could not disable the GDsolver HUD call in hooks_gamelayer.cpp")
+if (GDSOLVER_GAMELAYER_WITH_AUTOGD_OVERLAY STREQUAL GDSOLVER_GAMELAYER_SOURCE)
+    message(FATAL_ERROR "Could not add AutoGD search HUD include to hooks_gamelayer.cpp")
+endif()
+string(REPLACE
+    "updateOverlays(this);"
+    "autogd_search_overlay::update(this);"
+    GDSOLVER_GAMELAYER_PATCHED
+    "${GDSOLVER_GAMELAYER_WITH_AUTOGD_OVERLAY}"
+)
+if (GDSOLVER_GAMELAYER_PATCHED STREQUAL GDSOLVER_GAMELAYER_WITH_AUTOGD_OVERLAY)
+    message(FATAL_ERROR "Could not install AutoGD search HUD in hooks_gamelayer.cpp")
 endif()
 file(WRITE
     "${GDSOLVER_AUTOGD_PATCH_DIR}/hooks_gamelayer.cpp"
