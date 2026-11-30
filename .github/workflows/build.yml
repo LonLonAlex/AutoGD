@@ -25,6 +25,8 @@ jobs:
         with:
           sdk: given
           target: Win64
+          # Pin the bindings after the LevelSettingsLayer::create signature fix.
+          bindings-ref: 112a1e65cabd5c86e3168ed38763dc506764d196
           build-config: Release
           use-cpm-cache: true
           use-lto: true
