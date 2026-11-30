@@ -4,6 +4,7 @@
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/GJGroundLayer.hpp>
+#include <Geode/ObjectIDs.hpp>
 #include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/binding/LocalLevelManager.hpp>
 #include <Geode/binding/SpawnTriggerGameObject.hpp>
@@ -462,7 +463,21 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
     addGroundSurface(layer->m_groundLayer2);
 
     auto* anticheat = layer->m_anticheatSpike;
+    bool foundPlatformerEnd = false;
     for (auto* object : geode::cocos::CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (object && object->m_objectID == ObjectID::EndTrigger) {
+            const auto endRect = object->getObjectRect();
+            if (endRect.size.width > 1.0f && endRect.size.height > 1.0f) {
+                world.goal = {
+                    static_cast<double>(endRect.getMinX()),
+                    static_cast<double>(endRect.getMaxX()),
+                    static_cast<double>(endRect.getMinY()),
+                    static_cast<double>(endRect.getMaxY()),
+                    true
+                };
+                foundPlatformerEnd = true;
+            }
+        }
         if (!object || object == anticheat) continue;
         const auto rect = object->getObjectRect();
         if (rect.size.width <= 1.0f || rect.size.height <= 1.0f) continue;
@@ -485,29 +500,31 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
         }
     }
 
-    auto* endPortal = layer->m_endPortal;
-    if (!endPortal) {
-        reason = "Platformer end portal is not available in the loaded level";
-        return false;
-    }
-    const auto goalRect = endPortal->getObjectRect();
-    if (goalRect.size.width > 1.0f && goalRect.size.height > 1.0f) {
-        world.goal = {
-            static_cast<double>(goalRect.getMinX()),
-            static_cast<double>(goalRect.getMaxX()),
-            static_cast<double>(goalRect.getMinY()),
-            static_cast<double>(goalRect.getMaxY()),
-            true
-        };
-    } else {
-        const auto goalPos = endPortal->getPosition();
-        world.goal = {
-            static_cast<double>(goalPos.x - 24.0f),
-            static_cast<double>(goalPos.x + 24.0f),
-            static_cast<double>(goalPos.y - 24.0f),
-            static_cast<double>(goalPos.y + 24.0f),
-            true
-        };
+    if (!foundPlatformerEnd) {
+        auto* endPortal = layer->m_endPortal;
+        if (!endPortal) {
+            reason = "Platformer end trigger and fallback end portal are not available";
+            return false;
+        }
+        const auto goalRect = endPortal->getObjectRect();
+        if (goalRect.size.width > 1.0f && goalRect.size.height > 1.0f) {
+            world.goal = {
+                static_cast<double>(goalRect.getMinX()),
+                static_cast<double>(goalRect.getMaxX()),
+                static_cast<double>(goalRect.getMinY()),
+                static_cast<double>(goalRect.getMaxY()),
+                true
+            };
+        } else {
+            const auto goalPos = endPortal->getPosition();
+            world.goal = {
+                static_cast<double>(goalPos.x - 24.0f),
+                static_cast<double>(goalPos.x + 24.0f),
+                static_cast<double>(goalPos.y - 24.0f),
+                static_cast<double>(goalPos.y + 24.0f),
+                true
+            };
+        }
     }
 
     world.minY = std::min(world.minY, world.goal.bottom - 300.0);
