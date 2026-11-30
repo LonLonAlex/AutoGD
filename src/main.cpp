@@ -116,6 +116,8 @@ OfficialBatchScan g_batchScan;
 bool g_searchFreezeRequested = false;
 bool g_searchFreezeActive = false;
 bool g_searchFreezeOriginalGameStarted = false;
+// Keep AutoGD's search screen pending from scene creation until GDsolver starts.
+bool g_nativeOverlayPending = false;
 PlayLayer* g_searchFreezeLayer = nullptr;
 
 void releaseSearchFreeze(PlayLayer* layer, bool clearRequest = true) {
@@ -295,7 +297,9 @@ bool showStatusEnabled() {
 // Arm GDsolver's original session before PlayLayer::init runs. This calls the
 // native repair/search loop directly without adding GDsolver's menu or HUD.
 void armNativeGDsolverSolve(GJGameLevel* level) {
+    g_nativeOverlayPending = false;
     if (!level || !autoPlayEnabled() || g_batchScan.active) return;
+    g_nativeOverlayPending = true;
     p1::g_uiMode = p1::UI_MODE_SOLVE;
     p1::g_uiCoins = false;
     p1::g_uiGlitch = false;
@@ -695,19 +699,21 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         Ref<CCLabelBMFont> status;
         Ref<CCLayerColor> loadingScreen;
         Ref<CCLayerColor> loadingPanel;
+        Ref<CCLayerColor> loadingAccent;
         Ref<CCLayerColor> loadingLevelTrack;
         Ref<CCLayerColor> loadingLevelFill;
         Ref<CCLayerColor> loadingSearchTrack;
         Ref<CCLayerColor> loadingSearchFill;
-        Ref<CCLabelBMFont> loadingHeading;
-        Ref<CCLabelBMFont> loadingMessage;
-        Ref<CCLabelBMFont> loadingSubtitle;
-        Ref<CCLabelBMFont> loadingTimer;
-        Ref<CCLabelBMFont> loadingPhase;
-        Ref<CCLabelBMFont> loadingLevelLabel;
-        Ref<CCLabelBMFont> loadingSearchLabel;
-        Ref<CCLabelBMFont> loadingProgress;
+        Ref<geode::Label> loadingHeading;
+        Ref<geode::Label> loadingMessage;
+        Ref<geode::Label> loadingSubtitle;
+        Ref<geode::Label> loadingTimer;
+        Ref<geode::Label> loadingPhase;
+        Ref<geode::Label> loadingLevelLabel;
+        Ref<geode::Label> loadingSearchLabel;
+        Ref<geode::Label> loadingProgress;
         bool loadingScreenVisible = false;
+        bool nativeOverlayPending = false;
         std::chrono::steady_clock::time_point searchStartedAt{};
         std::chrono::steady_clock::time_point lastLoadingRefresh{};
         long long lastLoadingSecond = -1;
@@ -722,6 +728,22 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         std::string failureReason;
         int statusCounter = 0;
     };
+
+    void onEnter() {
+        PlayLayer::onEnter();
+
+        auto* fields = m_fields.self();
+        if (!autogd::g_nativeOverlayPending || !autogd::autoPlayEnabled()) return;
+
+        fields->nativeOverlayPending = true;
+        fields->searchStartedAt = std::chrono::steady_clock::now();
+        fields->lastLoadingSecond = -1;
+        this->showLoadingScreen(
+            "PREPARING SEARCH",
+            "WAITING FOR GDsolver TO START"
+        );
+        log::info("AutoGD: prepared scene-level search overlay before native search");
+    }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
@@ -770,6 +792,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         fields->waitingDiagnosticLogged = false;
 
         if (!autogd::autoPlayEnabled()) {
+            fields->nativeOverlayPending = false;
+            autogd::g_nativeOverlayPending = false;
             if (autogd::g_batchScan.active) {
                 autogd::writeBatchRow("ABORTED", "Autopilot was disabled during scan");
                 autogd::g_batchScan.active = false;
@@ -813,6 +837,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // Keep the legacy one-shot adapter only for AutoGD's diagnostic batch scan.
         if (!autogd::g_batchScan.active) {
             if (autogd::nativeGDsolverSessionActive()) {
+                fields->nativeOverlayPending = false;
+                autogd::g_nativeOverlayPending = false;
                 if (p1::g_dpShowSolution) {
                     this->hideLoadingScreen();
                     return;
@@ -825,6 +851,12 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                         "THE LEVEL WILL START WHEN A ROUTE IS READY"
                     );
                 }
+                this->updateNativeLoadingTimer();
+                return;
+            }
+            if (fields->nativeOverlayPending) {
+                // The native solver may be armed before its first gameplay tick.
+                // Keep the HUD alive while GDsolver performs its start-up work.
                 this->updateNativeLoadingTimer();
                 return;
             }
@@ -1144,6 +1176,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         autogd::g_replayTick = 0;
         autogd::g_replayInputIndex = 0;
 
+        fields->nativeOverlayPending = false;
+        autogd::g_nativeOverlayPending = false;
         fields->searchStarted = false;
         fields->replayStarted = false;
         fields->replayCompleted = false;
@@ -1254,54 +1288,65 @@ private:
         auto* fields = m_fields.self();
 
         if (!fields->loadingScreen) {
+            // Match GDsolver's working HUD placement: attach the overlay to the
+            // PlayLayer's direct parent, not to PlayLayer and not to a guessed scene.
+            // That parent is still visited when GDsolver suppresses PlayLayer::visit().
+            auto* overlayParent = this->getParent();
+            if (!overlayParent)
+                overlayParent = CCDirector::sharedDirector()->getRunningScene();
+            if (!overlayParent) {
+                log::warn("AutoGD: cannot create search overlay (no scene parent)");
+                return;
+            }
+
             const auto winSize = CCDirector::sharedDirector()->getWinSize();
+            constexpr int overlayBaseZ = 1 << 20;
+
             auto* background = CCLayerColor::create(
                 ccColor4B{0, 0, 0, 255},
                 winSize.width,
                 winSize.height
             );
             if (!background) return;
-
             background->setPosition(CCPointZero);
-            // Keep the search screen on the scene: GDsolver can skip PlayLayer rendering
-            // while its native search is running.
-            auto* runningScene = CCDirector::sharedDirector()->getRunningScene();
-            (runningScene ? runningScene : static_cast<CCNode*>(this))
-                ->addChild(background, 100000);
+            overlayParent->addChild(background, overlayBaseZ);
             fields->loadingScreen = background;
 
-            auto makeLabel = [](CCNode* parent, const char* text, const char* font,
+            auto makeLabel = [overlayParent](const char* text, const char* font,
                                 float scale, CCPoint position, ccColor3B color,
-                                const char* id) -> CCLabelBMFont* {
-                auto* label = CCLabelBMFont::create(text, font);
+                                const char* id) -> geode::Label* {
+                auto* label = geode::Label::create(
+                    std::string(text), geode::ZStringView(font)
+                );
                 if (!label) return nullptr;
                 label->setAnchorPoint({0.5f, 0.5f});
                 label->setScale(scale);
                 label->setPosition(position);
                 label->setColor(color);
                 label->setID(id);
-                parent->addChild(label, 3);
+                // Like GDSolver's HUD, text is a direct child of the scene parent.
+                overlayParent->addChild(label, (1 << 20) + 10);
                 return label;
             };
 
             fields->loadingHeading = makeLabel(
-                background, "AUTOGD", "bigFont.fnt", 0.82f,
+                "AUTOGD", "bigFont.fnt", 0.82f,
                 {winSize.width * 0.5f, winSize.height * 0.70f},
                 ccColor3B{235, 242, 255}, "autogd-search-title"
             );
             fields->loadingMessage = makeLabel(
-                background, "", "bigFont.fnt", 0.62f,
+                "", "bigFont.fnt", 0.62f,
                 {winSize.width * 0.5f, winSize.height * 0.60f},
                 ccColor3B{255, 255, 255}, "autogd-search-heading"
             );
             fields->loadingSubtitle = makeLabel(
-                background, "", "chatFont.fnt", 0.48f,
+                "", "chatFont.fnt", 0.48f,
                 {winSize.width * 0.5f, winSize.height * 0.535f},
                 ccColor3B{155, 170, 192}, "autogd-search-subtitle"
             );
 
-            // The panel borrows GDSolver's search HUD structure (phase, verified-level
-            // progress, search-tick progress and live state counts), restyled for AutoGD.
+            // Keep each visual as a direct scene-parent child. This mirrors GDsolver's
+            // overlay path and avoids a nested CCLayerColor visit chain during render skip.
             const float panelWidth = std::min(560.0f, std::max(220.0f, winSize.width - 48.0f));
             const float panelHeight = std::max(170.0f, std::min(220.0f, winSize.height * 0.30f));
             const float panelX = (winSize.width - panelWidth) * 0.5f;
@@ -1312,40 +1357,42 @@ private:
             if (!panel) return;
             panel->setPosition({panelX, panelY});
             panel->setID("autogd-search-panel");
-            background->addChild(panel, 1);
+            overlayParent->addChild(panel, overlayBaseZ + 1);
             fields->loadingPanel = panel;
 
             auto* accent = CCLayerColor::create(
                 ccColor4B{64, 148, 255, 255}, panelWidth, 3.0f
             );
             if (accent) {
-                accent->setPosition({0.0f, panelHeight - 3.0f});
-                panel->addChild(accent, 2);
+                accent->setPosition({panelX, panelY + panelHeight - 3.0f});
+                overlayParent->addChild(accent, overlayBaseZ + 2);
+                fields->loadingAccent = accent;
             }
 
-            const float centerX = panelWidth * 0.5f;
+            const float centerX = panelX + panelWidth * 0.5f;
             fields->loadingTimer = makeLabel(
-                panel, "SEARCH TIME: 0 SEC", "chatFont.fnt", 0.54f,
-                {centerX, panelHeight - 23.0f},
+                "SEARCH TIME: 0 SEC", "chatFont.fnt", 0.54f,
+                {centerX, panelY + panelHeight - 23.0f},
                 ccColor3B{205, 218, 238}, "autogd-search-time"
             );
             fields->loadingPhase = makeLabel(
-                panel, "ITERATION 0  |  STARTING", "chatFont.fnt", 0.48f,
-                {centerX, panelHeight - 49.0f},
+                "ITERATION 0  |  STARTING", "chatFont.fnt", 0.48f,
+                {centerX, panelY + panelHeight - 49.0f},
                 ccColor3B{245, 248, 255}, "autogd-search-phase"
             );
             fields->loadingLevelLabel = makeLabel(
-                panel, "LEVEL VERIFIED 0.0%  |  X 0 / 0", "chatFont.fnt", 0.43f,
-                {centerX, panelHeight - 77.0f},
+                "LEVEL VERIFIED 0.0%  |  X 0 / 0", "chatFont.fnt", 0.43f,
+                {centerX, panelY + panelHeight - 77.0f},
                 ccColor3B{150, 218, 180}, "autogd-level-progress-label"
             );
             fields->loadingSearchLabel = makeLabel(
-                panel, "SEARCH 0.0%  |  TICK 0 / 0", "chatFont.fnt", 0.43f,
-                {centerX, panelHeight - 119.0f},
+                "SEARCH 0.0%  |  TICK 0 / 0", "chatFont.fnt", 0.43f,
+                {centerX, panelY + panelHeight - 119.0f},
                 ccColor3B{145, 190, 255}, "autogd-search-progress-label"
             );
 
             const float barWidth = panelWidth - 56.0f;
+            const float barX = panelX + (panelWidth - barWidth) * 0.5f;
             auto* levelTrack = CCLayerColor::create(
                 ccColor4B{38, 51, 65, 255}, barWidth, 7.0f
             );
@@ -1359,15 +1406,14 @@ private:
                 ccColor4B{75, 151, 255, 255}, 1.0f, 7.0f
             );
             if (levelTrack && levelFill && searchTrack && searchFill) {
-                const float barX = (panelWidth - barWidth) * 0.5f;
-                levelTrack->setPosition({barX, panelHeight - 95.0f});
-                levelFill->setPosition({barX, panelHeight - 95.0f});
-                searchTrack->setPosition({barX, panelHeight - 137.0f});
-                searchFill->setPosition({barX, panelHeight - 137.0f});
-                panel->addChild(levelTrack, 1);
-                panel->addChild(levelFill, 2);
-                panel->addChild(searchTrack, 1);
-                panel->addChild(searchFill, 2);
+                levelTrack->setPosition({barX, panelY + panelHeight - 95.0f});
+                levelFill->setPosition({barX, panelY + panelHeight - 95.0f});
+                searchTrack->setPosition({barX, panelY + panelHeight - 137.0f});
+                searchFill->setPosition({barX, panelY + panelHeight - 137.0f});
+                overlayParent->addChild(levelTrack, overlayBaseZ + 2);
+                overlayParent->addChild(levelFill, overlayBaseZ + 3);
+                overlayParent->addChild(searchTrack, overlayBaseZ + 2);
+                overlayParent->addChild(searchFill, overlayBaseZ + 3);
                 fields->loadingLevelTrack = levelTrack;
                 fields->loadingLevelFill = levelFill;
                 fields->loadingSearchTrack = searchTrack;
@@ -1375,14 +1421,32 @@ private:
             }
 
             fields->loadingProgress = makeLabel(
-                panel, "ACTIVE STATES: 0  |  ANCHOR: 0", "chatFont.fnt", 0.40f,
-                {centerX, 15.0f},
+                "ACTIVE STATES: 0  |  ANCHOR: 0", "chatFont.fnt", 0.40f,
+                {centerX, panelY + 15.0f},
                 ccColor3B{150, 164, 184}, "autogd-search-details"
             );
         }
 
         fields->loadingScreenVisible = true;
-        if (fields->loadingScreen) fields->loadingScreen->setVisible(true);
+        auto show = [](CCNode* node) {
+            if (node) node->setVisible(true);
+        };
+        show(fields->loadingScreen);
+        show(fields->loadingPanel);
+        show(fields->loadingAccent);
+        show(fields->loadingLevelTrack);
+        show(fields->loadingLevelFill);
+        show(fields->loadingSearchTrack);
+        show(fields->loadingSearchFill);
+        show(fields->loadingHeading);
+        show(fields->loadingMessage);
+        show(fields->loadingSubtitle);
+        show(fields->loadingTimer);
+        show(fields->loadingPhase);
+        show(fields->loadingLevelLabel);
+        show(fields->loadingSearchLabel);
+        show(fields->loadingProgress);
+
         if (fields->loadingHeading) fields->loadingHeading->setString("AUTOGD");
         if (fields->loadingMessage) fields->loadingMessage->setString(headingText);
         if (fields->loadingSubtitle) fields->loadingSubtitle->setString(messageText);
@@ -1394,7 +1458,24 @@ private:
     void hideLoadingScreen() {
         auto* fields = m_fields.self();
         fields->loadingScreenVisible = false;
-        if (fields->loadingScreen) fields->loadingScreen->setVisible(false);
+        auto hide = [](CCNode* node) {
+            if (node) node->setVisible(false);
+        };
+        hide(fields->loadingScreen);
+        hide(fields->loadingPanel);
+        hide(fields->loadingAccent);
+        hide(fields->loadingLevelTrack);
+        hide(fields->loadingLevelFill);
+        hide(fields->loadingSearchTrack);
+        hide(fields->loadingSearchFill);
+        hide(fields->loadingHeading);
+        hide(fields->loadingMessage);
+        hide(fields->loadingSubtitle);
+        hide(fields->loadingTimer);
+        hide(fields->loadingPhase);
+        hide(fields->loadingLevelLabel);
+        hide(fields->loadingSearchLabel);
+        hide(fields->loadingProgress);
         if (fields->status)
             fields->status->setVisible(autogd::showStatusEnabled());
     }
