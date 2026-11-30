@@ -496,7 +496,7 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
             static_cast<double>(rect.getMaxX()),
             static_cast<double>(rect.getMinY()),
             static_cast<double>(rect.getMaxY()),
-            object->m_isPassable
+            object->m_isPassable || object->m_objectType == GameObjectType::Breakable
         };
 
         if (object->m_objectType == GameObjectType::Slope) {
