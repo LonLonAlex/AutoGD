@@ -100,7 +100,7 @@ PlayLayer* g_searchFreezeLayer = nullptr;
 
 void releaseSearchFreeze(PlayLayer* layer, bool clearRequest = true) {
     if (layer && g_searchFreezeActive && g_searchFreezeLayer == layer) {
-        layer->m_gameStarted = g_searchFreezeOriginalGameStarted;
+        layer->m_started = g_searchFreezeOriginalGameStarted;
         g_searchFreezeActive = false;
         g_searchFreezeLayer = nullptr;
         log::info("AutoGD: restored gameplay after route search");
@@ -529,14 +529,14 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
 
             if (keepGameplayFrozen) {
                 if (!autogd::g_searchFreezeActive) {
-                    autogd::g_searchFreezeOriginalGameStarted = activeLayer->m_gameStarted;
+                    autogd::g_searchFreezeOriginalGameStarted = activeLayer->m_started;
                     autogd::g_searchFreezeLayer = activeLayer;
                     autogd::g_searchFreezeActive = true;
                     log::info(
                         "AutoGD: pausing level simulation while GDsolver searches"
                     );
                 }
-                activeLayer->m_gameStarted = false;
+                activeLayer->m_started = false;
             } else {
                 autogd::releaseSearchFreeze(activeLayer);
             }
