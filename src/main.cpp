@@ -457,13 +457,15 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
             world.startX + 1000.0,
             static_cast<double>(layer->m_levelLength) + 1000.0
         );
-        world.solids.push_back({
+        PlatformerRect floor{
             world.startX - 1000.0,
             groundRight,
             groundY - 64.0,
             groundY,
             false
-        });
+        };
+        floor.ground = true;
+        world.solids.push_back(floor);
     };
     addGroundSurface(layer->m_groundLayer);
     addGroundSurface(layer->m_groundLayer2);
@@ -545,6 +547,15 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
 
     world.minY = std::min(world.minY, world.goal.bottom - 300.0);
     world.maxY = std::max(world.maxY, world.goal.top + 300.0);
+
+    // In platformer mode m_levelLength can describe a camera/progress span
+    // rather than the actual last object coordinate. Ensure the synthetic
+    // floor reaches the located EndTrigger even when that value is short.
+    for (auto& solid : world.solids) {
+        if (!solid.ground) continue;
+        solid.left = std::min(solid.left, world.goal.left - 1000.0);
+        solid.right = std::max(solid.right, world.goal.right + 1000.0);
+    }
 
     const double goalDistance = std::hypot(
         (world.goal.left + world.goal.right) * 0.5 - world.startX,
