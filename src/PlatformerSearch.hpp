@@ -88,10 +88,12 @@ public:
         if (m_worker.joinable())
             m_worker.join();
 
-        if (world.solids.empty() || world.hazards.empty() && world.goal.right <= world.goal.left)
+        if (world.goal.right <= world.goal.left || world.goal.top <= world.goal.bottom)
             return false;
         if (world.maxTicks < 1)
             world.maxTicks = 1;
+        if (world.maxExpanded < 1000)
+            world.maxExpanded = 1000;
 
         m_edges.clear();
         m_error.clear();
@@ -99,8 +101,11 @@ public:
         m_watchdogTriggered.store(false, std::memory_order_release);
         m_cancel.store(false, std::memory_order_release);
         m_startedAt = std::chrono::steady_clock::now();
-        m_lastProgressAt = m_startedAt;
-        m_progress = {};
+        {
+            std::lock_guard<std::mutex> progressGuard(m_progressMutex);
+            m_lastProgressAt = m_startedAt;
+            m_progress = {};
+        }
         m_progress.horizon = world.maxTicks;
         m_progress.x = world.startX;
         m_progress.running = true;
@@ -160,16 +165,18 @@ public:
 
         const auto now = std::chrono::steady_clock::now();
         bool hasProgress = false;
+        std::chrono::steady_clock::time_point lastProgress;
         {
             std::lock_guard<std::mutex> guard(m_progressMutex);
             hasProgress = m_progress.tick > 0 || m_progress.alive > 0;
+            lastProgress = m_lastProgressAt;
         }
 
         std::string reason;
         if (!hasProgress && now - m_startedAt >= startupTimeout) {
             reason = "Platformer search did not expand any states within " +
                 std::to_string(startupTimeout.count()) + " seconds";
-        } else if (hasProgress && now - m_lastProgressAt >= noProgressTimeout) {
+        } else if (hasProgress && now - lastProgress >= noProgressTimeout) {
             reason = "Platformer search made no progress for " +
                 std::to_string(noProgressTimeout.count()) + " seconds";
         }
@@ -453,7 +460,10 @@ private:
             m_progress.alive = alive;
             m_progress.running = true;
         }
-        m_lastProgressAt = std::chrono::steady_clock::now();
+        {
+            std::lock_guard<std::mutex> guard(m_progressMutex);
+            m_lastProgressAt = std::chrono::steady_clock::now();
+        }
     }
 
     void runSearch(PlatformerWorldData world) {
