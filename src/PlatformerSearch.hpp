@@ -369,6 +369,8 @@ private:
                             std::vector<int>& candidates) {
         const int direction = (nextButtons & 2) ? -1 : ((nextButtons & 4) ? 1 : 0);
         const bool jumpPressed = (nextButtons & 1) && !(s.buttons & 1);
+        const bool wasGrounded = s.grounded;
+        const bool continueGroundSlope = wasGrounded && !jumpPressed;
 
         if (direction != 0) {
             const double accel = s.grounded
@@ -444,8 +446,17 @@ private:
                 const double surfaceBefore = slopeHeightAt(r, oldX);
                 const double surfaceAfter = slopeHeightAt(r, s.x);
                 if (r.slopeFloorTop && s.vy <= 0.0 &&
-                    oldY - world.halfHeight >= surfaceBefore - 2.0 &&
-                    nextY - world.halfHeight <= surfaceAfter + 2.0) {
+                    continueGroundSlope &&
+                    std::fabs((oldY - world.halfHeight) - surfaceBefore) <= 5.0) {
+                    // Follow a downhill/uphill surface while the player is
+                    // already standing on it. Crossing-only collision would
+                    // make the player float off every descending slope.
+                    nextY = surfaceAfter + world.halfHeight;
+                    s.vy = 0.0;
+                    s.grounded = true;
+                } else if (r.slopeFloorTop && s.vy <= 0.0 &&
+                           oldY - world.halfHeight >= surfaceBefore - 2.0 &&
+                           nextY - world.halfHeight <= surfaceAfter + 2.0) {
                     nextY = std::max(nextY, surfaceAfter + world.halfHeight);
                     s.vy = 0.0;
                     s.grounded = true;
