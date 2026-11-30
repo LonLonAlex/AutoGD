@@ -1383,8 +1383,9 @@ private:
 
         fields->loadingScreenVisible = true;
         if (fields->loadingScreen) fields->loadingScreen->setVisible(true);
-        if (fields->loadingHeading) fields->loadingHeading->setString(headingText);
-        if (fields->loadingMessage) fields->loadingMessage->setString(messageText);
+        if (fields->loadingHeading) fields->loadingHeading->setString("AUTOGD");
+        if (fields->loadingMessage) fields->loadingMessage->setString(headingText);
+        if (fields->loadingSubtitle) fields->loadingSubtitle->setString(messageText);
         fields->lastLoadingRefresh = std::chrono::steady_clock::time_point{};
         fields->lastLoadingSecond = -1;
         if (fields->status) fields->status->setVisible(false);
@@ -1494,7 +1495,8 @@ private:
         }
         if (fields->loadingLevelLabel) {
             fields->loadingLevelLabel->setString(
-                fmt::format("LEVEL VERIFIED {:5.1f}%  |  X {:.0f} / {:.0f}",
+                fmt::format("{} {:5.1f}%  |  X {:.0f} / {:.0f}",
+                            useNative ? "LEVEL VERIFIED" : "LEVEL REACHED",
                             shownLevelFraction * 100.0, levelX,
                             safeLevelLength).c_str()
             );
