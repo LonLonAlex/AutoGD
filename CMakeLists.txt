@@ -50,8 +50,8 @@ file(MAKE_DIRECTORY "${GDSOLVER_AUTOGD_PATCH_DIR}/mod")
 
 file(READ "${GDSOLVER_MOD_DIR}/hooks_gamelayer.cpp" GDSOLVER_GAMELAYER_SOURCE)
 string(REPLACE
-    "            updateOverlays(this);"
-    "            /* GDsolver HUD intentionally disabled; AutoGD owns the screen. */"
+    "updateOverlays(this);"
+    "/* GDsolver HUD intentionally disabled; AutoGD owns the screen. */"
     GDSOLVER_GAMELAYER_SOURCE
     GDSOLVER_GAMELAYER_PATCHED
 )
@@ -67,8 +67,8 @@ file(WRITE
 # AutoGD's own status and Searching screen remain the only presentation.
 file(READ "${GDSOLVER_MOD_DIR}/notify.hpp" GDSOLVER_NOTIFY_SOURCE)
 string(REPLACE
-    "inline void showAlways(const std::string& text, NotificationIcon icon, float seconds) {\n    clear();"
-    "inline void showAlways(const std::string& text, NotificationIcon icon, float seconds) {\n    (void)text; (void)icon; (void)seconds;\n    return;\n    clear();"
+    "n->show();"
+    "/* GDsolver notifications disabled; AutoGD owns presentation. */"
     GDSOLVER_NOTIFY_SOURCE
     GDSOLVER_NOTIFY_PATCHED
 )
