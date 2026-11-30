@@ -4,12 +4,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(AutoGD VERSION 0.9.23)
+project(AutoGD VERSION 0.9.24)
 
 include(FetchContent)
 
-# Keep the solver core in its own translation unit, isolated from Geode/cocos
-# and Windows headers.
 FetchContent_Declare(GDSolver
     GIT_REPOSITORY https://github.com/gdsolver/gdsolver.git
     GIT_TAG f8af39eab5c68cbe2bcae87cb9ea708b88b1a9c2
@@ -20,24 +18,105 @@ if (NOT gdsolver_POPULATED)
     FetchContent_Populate(GDSolver)
 endif()
 
+set(GDSOLVER_SOURCE_DIR "${gdsolver_SOURCE_DIR}")
+set(GDSOLVER_MOD_DIR "${GDSOLVER_SOURCE_DIR}/src/mod")
+
+# Compile the original reachability-DP engine as a separate library.
+add_library(gdsolver_dp INTERFACE)
+target_include_directories(gdsolver_dp INTERFACE "${GDSOLVER_SOURCE_DIR}/dp/src")
+target_compile_features(gdsolver_dp INTERFACE cxx_std_17)
+
 add_library(gdsolver_dpcore STATIC
-    ${gdsolver_SOURCE_DIR}/dp/src/dpcore.cpp
+    "${GDSOLVER_SOURCE_DIR}/dp/src/dpcore.cpp"
 )
-target_include_directories(gdsolver_dpcore PUBLIC
-    ${gdsolver_SOURCE_DIR}/dp/src
-)
-target_compile_features(gdsolver_dpcore PUBLIC cxx_std_17)
+target_link_libraries(gdsolver_dpcore PUBLIC gdsolver_dp)
 set_target_properties(gdsolver_dpcore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# GDsolver's optional plain-beside comparison uses an independent DP instance.
+add_library(gdsolver_dpcore2 STATIC
+    "${GDSOLVER_MOD_DIR}/dp_bridge2.cpp"
+)
+target_include_directories(gdsolver_dpcore2 PRIVATE "${GDSOLVER_SOURCE_DIR}/src")
+target_link_libraries(gdsolver_dpcore2 PRIVATE gdsolver_dp)
+set_target_properties(gdsolver_dpcore2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 if (MSVC)
-    target_compile_options(gdsolver_dpcore PRIVATE /O2 /Ob2 /bigobj /permissive- /utf-8)
+    foreach(target gdsolver_dpcore gdsolver_dpcore2)
+        target_compile_options(${target} PRIVATE /O2 /Ob2 /bigobj /permissive- /utf-8)
+    endforeach()
 else()
-    target_compile_options(gdsolver_dpcore PRIVATE -O2)
+    foreach(target gdsolver_dpcore gdsolver_dpcore2)
+        target_compile_options(${target} PRIVATE -O2)
+    endforeach()
 endif()
 
-file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
-add_library(${PROJECT_NAME} SHARED ${SOURCES})
-target_link_libraries(${PROJECT_NAME} gdsolver_dpcore)
+# Patch the native game-layer driver to suppress GDsolver's own HUD drawing.
+# The same hook still performs the physics, checkpoints, and search control.
+set(GDSOLVER_AUTOGD_PATCH_DIR "${CMAKE_CURRENT_BINARY_DIR}/gdsolver-search-only")
+file(MAKE_DIRECTORY "${GDSOLVER_AUTOGD_PATCH_DIR}/mod")
+
+file(READ "${GDSOLVER_MOD_DIR}/hooks_gamelayer.cpp" GDSOLVER_GAMELAYER_SOURCE)
+string(REPLACE
+    "            updateOverlays(this);"
+    "            /* GDsolver HUD intentionally disabled; AutoGD owns the screen. */"
+    GDSOLVER_GAMELAYER_SOURCE
+    GDSOLVER_GAMELAYER_PATCHED
+)
+if (GDSOLVER_GAMELAYER_PATCHED STREQUAL GDSOLVER_GAMELAYER_SOURCE)
+    message(FATAL_ERROR "Could not disable the GDsolver HUD call in hooks_gamelayer.cpp")
+endif()
+file(WRITE
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/hooks_gamelayer.cpp"
+    "${GDSOLVER_GAMELAYER_PATCHED}"
+)
+
+# Suppress GDsolver's toast notifications. Failures remain in the log while
+# AutoGD's own status and Searching screen remain the only presentation.
+file(READ "${GDSOLVER_MOD_DIR}/notify.hpp" GDSOLVER_NOTIFY_SOURCE)
+string(REPLACE
+    "inline void showAlways(const std::string& text, NotificationIcon icon, float seconds) {\n    clear();"
+    "inline void showAlways(const std::string& text, NotificationIcon icon, float seconds) {\n    (void)text; (void)icon; (void)seconds;\n    return;\n    clear();"
+    GDSOLVER_NOTIFY_SOURCE
+    GDSOLVER_NOTIFY_PATCHED
+)
+if (GDSOLVER_NOTIFY_PATCHED STREQUAL GDSOLVER_NOTIFY_SOURCE)
+    message(FATAL_ERROR "Could not suppress GDsolver toast notifications")
+endif()
+file(WRITE
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/mod/notify.hpp"
+    "${GDSOLVER_NOTIFY_PATCHED}"
+)
+
+# Native game/search hooks only. Not included:
+#   hooks_menu.cpp      - GDsolver menu and autorun UI
+#   hooks_playmenu.cpp  - GDsolver Play/Solve/Replay menus
+#   hooks_uilayer.cpp   - GDsolver UI-layer controls
+#   hooks_keys.cpp      - GDsolver hotkey/UI controller
+# The upstream src/main.cpp (its own mod entry point) is also not compiled.
+set(GDSOLVER_MOD_SOURCES
+    "${GDSOLVER_MOD_DIR}/dp_bridge.cpp"
+    "${GDSOLVER_MOD_DIR}/exe_guard.cpp"
+    "${GDSOLVER_MOD_DIR}/gd_offsets_check.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_area.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_attempt.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_controller.cpp"
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/hooks_gamelayer.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_player.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_playlayer.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_record_gate.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_system.cpp"
+    "${GDSOLVER_MOD_DIR}/hooks_vtime.cpp"
+)
+
+file(GLOB_RECURSE AUTOGD_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+add_library(${PROJECT_NAME} SHARED ${AUTOGD_SOURCES} ${GDSOLVER_MOD_SOURCES})
+target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${GDSOLVER_AUTOGD_PATCH_DIR}")
+target_include_directories(${PROJECT_NAME} PRIVATE
+    "${GDSOLVER_SOURCE_DIR}/src"
+    "${GDSOLVER_SOURCE_DIR}/dp/src"
+)
+target_compile_definitions(${PROJECT_NAME} PRIVATE GDSOLVER_GEODE6=1)
+target_link_libraries(${PROJECT_NAME} gdsolver_dpcore gdsolver_dpcore2)
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "GEODE_SDK is not set. Install the Geode SDK with the Geode CLI first.")

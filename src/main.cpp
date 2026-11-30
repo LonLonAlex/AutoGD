@@ -24,6 +24,10 @@
 #include "GDsolverRoute.hpp"
 #include "GDsolverExport.hpp"
 
+// Original GDsolver in-game search and repair runtime; AutoGD keeps its own UI.
+#include "mod/fxcensus.hpp"
+#include "mod/repair.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -37,7 +41,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.23-test";
+constexpr char const* kVersion = "0.9.24-test";
 
 GDsolverRoute g_route;
 
@@ -287,6 +291,24 @@ bool showStatusEnabled() {
     return Mod::get()->getSavedValue<bool>("show-status", true);
 }
 
+// Arm GDsolver's original session before PlayLayer::init runs. This calls the
+// native repair/search loop directly without adding GDsolver's menu or HUD.
+void armNativeGDsolverSolve(GJGameLevel* level) {
+    if (!level || !autoPlayEnabled() || g_batchScan.active) return;
+    p1::g_uiMode = p1::UI_MODE_SOLVE;
+    p1::g_uiCoins = false;
+    p1::g_uiGlitch = false;
+    p1::g_uiGlitchMode = p1::UI_GLITCH_OFF;
+    p1::g_uiSecSolve = true;
+    p1::g_uiSearch = p1::UI_SEARCH_DP;
+    p1::g_uiArmedLevel = level;
+    log::info("AutoGD: armed original GDsolver repair session for level {}", level->m_levelID.value());
+}
+
+bool nativeGDsolverSessionActive() {
+    return p1::g_started && p1::g_cfg.dpSolve && !p1::g_sessionOver;
+}
+
 bool isHazard(GameObjectType type) {
     return type == GameObjectType::Hazard ||
         type == GameObjectType::AnimatedHazard;
@@ -530,7 +552,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.23 TEST | Long-level search",
+            "AutoGD 0.9.24 TEST | Long-level search",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -662,6 +684,12 @@ class $modify(AutoGDOptionsLayer, OptionsLayer) {
 };
 
 class $modify(AutoGDPlayLayer, PlayLayer) {
+    // Arm the native session before the game's factory builds and initializes the layer.
+    static CCScene* scene(GJGameLevel* level, bool useReplay) {
+        autogd::armNativeGDsolverSolve(level);
+        return PlayLayer::scene(level, useReplay);
+    }
+
     struct Fields {
         Ref<CCLabelBMFont> status;
         Ref<CCLayerColor> loadingScreen;
@@ -766,6 +794,30 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (fields->failureReported) {
             if (autogd::g_batchScan.active)
                 this->finishBatchTest(fields, "UNAVAILABLE", fields->failureReason);
+            return;
+        }
+
+        // Normal Auto Play runs through GDsolver's complete repair loop:
+        // search -> replay verification -> fixups/re-anchoring -> another search.
+        // Keep the legacy one-shot adapter only for AutoGD's diagnostic batch scan.
+        if (!autogd::g_batchScan.active) {
+            if (autogd::nativeGDsolverSessionActive()) {
+                if (p1::dpsolve::g_dpShowSolution) {
+                    this->hideLoadingScreen();
+                    return;
+                }
+                if (!fields->loadingScreenVisible) {
+                    fields->searchStartedAt = std::chrono::steady_clock::now();
+                    fields->lastLoadingSecond = -1;
+                    this->showLoadingScreen(
+                        "SEARCHING FOR A COMPLETE ROUTE",
+                        "THE LEVEL WILL START WHEN A ROUTE IS READY"
+                    );
+                }
+                this->updateNativeLoadingTimer();
+                return;
+            }
+            this->hideLoadingScreen();
             return;
         }
 
@@ -1139,6 +1191,8 @@ private:
     }
 
     void stopAutomation(Fields* fields) {
+        if (p1::g_started && !p1::g_sessionOver && p1::g_cfg.dpSolve)
+            p1::endSession("autoplay_disabled");
         autogd::releaseSearchFreeze(this);
         this->hideLoadingScreen();
         autogd::g_replayActive = false;
@@ -1173,7 +1227,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.23-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.24-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -1198,7 +1252,11 @@ private:
             if (!background) return;
 
             background->setPosition(CCPointZero);
-            this->addChild(background, 100000);
+            // GDSolver skips the game-layer visit during fast search/replay.
+            // Put AutoGD's own black screen on the scene so it remains visible.
+            auto* runningScene = CCDirector::sharedDirector()->getRunningScene();
+            (runningScene ? runningScene : static_cast<CCNode*>(this))
+                ->addChild(background, 100000);
             fields->loadingScreen = background;
 
             auto* heading = CCLabelBMFont::create("AUTOGD", "bigFont.fnt");
@@ -1252,6 +1310,50 @@ private:
         if (fields->loadingScreen) fields->loadingScreen->setVisible(false);
         if (fields->status)
             fields->status->setVisible(autogd::showStatusEnabled());
+    }
+
+    void updateNativeLoadingTimer() {
+        auto* fields = m_fields.self();
+        if (!fields->loadingScreenVisible || !fields->loadingTimer) return;
+
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - fields->searchStartedAt
+        ).count();
+        if (elapsed != fields->lastLoadingSecond) {
+            fields->lastLoadingSecond = elapsed;
+            fields->loadingTimer->setString(
+                fmt::format("SEARCH TIME: {} SEC", elapsed).c_str()
+            );
+        }
+
+        if (!fields->loadingProgress) return;
+        const auto progress = dpcore::progress();
+        if (progress.running) {
+            const auto ticksDone = std::max<long long>(0, progress.tick - progress.from);
+            const auto ticksTotal = std::max<long long>(0, progress.horizon - progress.from);
+            fields->loadingProgress->setString(
+                ticksTotal > 0
+                    ? fmt::format("TICKS: {} / {} ({:.0f}%) | STATES: {}",
+                                  ticksDone, ticksTotal,
+                                  100.0 * static_cast<double>(ticksDone) /
+                                      static_cast<double>(ticksTotal),
+                                  progress.alive).c_str()
+                    : fmt::format("TICK: {} | STATES: {}",
+                                  progress.tick, progress.alive).c_str()
+            );
+        } else if (p1::dpsolve::jobInFlight()) {
+            fields->loadingProgress->setString(
+                fmt::format("REPAIR ROUND: {} | ANCHOR: {}",
+                            p1::dpsolve::g_iter, p1::dpsolve::g_anchorT).c_str()
+            );
+        } else if (p1::g_started && p1::g_cfg.dpSolve) {
+            fields->loadingProgress->setString(
+                fmt::format("VERIFYING ROUTE | ROUND: {} | DEEPEST TICK: {}",
+                            p1::dpsolve::g_iter, p1::dpsolve::g_bestDeath).c_str()
+            );
+        } else {
+            fields->loadingProgress->setString("GDsolver session starting...");
+        }
     }
 
     void updateLoadingTimer() {
@@ -1310,6 +1412,12 @@ private:
             state = "SWITCHING";
         else if (!m_player1) state = "WAIT_PLAYER";
         else if (!m_objects) state = "WAIT_OBJECTS";
+        else if (!autogd::g_batchScan.active && p1::g_started &&
+                 p1::g_cfg.dpSolve && !p1::g_sessionOver) {
+            if (p1::dpsolve::g_dpShowSolution) state = "PLAYING";
+            else if (p1::dpsolve::jobInFlight()) state = "SEARCHING";
+            else state = "VERIFYING";
+        }
         else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
             state = "SEARCHING";
         else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
