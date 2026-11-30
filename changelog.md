@@ -1,3 +1,9 @@
+# AutoGD 0.9.23 test
+
+- Disabled the multi-attempt 125-state cap ladder for levels whose exported maximum X is 20,000 or more. These levels now use one search with the existing 2,000-state cap, so the progress bar does not jump back to zero between ladder attempts.
+- Kept the 125-to-2,000 adaptive cap ladder for shorter levels such as Stereo Madness.
+- Retained the 0.9.22 level horizon calculation and stalled-search watchdog.
+
 # AutoGD 0.9.22 test
 
 - Added the original GDsolver mod's safe full-level horizon calculation for in-process solves.

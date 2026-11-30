@@ -37,7 +37,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.22-test";
+constexpr char const* kVersion = "0.9.23-test";
 
 GDsolverRoute g_route;
 
@@ -397,6 +397,11 @@ bool buildStaticCubeLevelCsv(
         3000LL,
         static_cast<long long>(std::ceil(std::max(0.0, stats.maxX))) + 2000LL
     );
+    // The pinned GDsolver cap ladder can execute up to 8 whole search attempts,
+    // each resetting its progress bar. On long levels use one full-cap search
+    // instead, while keeping the fast 125->2000 ladder for short levels.
+    constexpr double kCapLadderMaxLevelX = 20000.0;
+    files.useCapLadder = stats.maxX < kCapLadderMaxLevelX;
     return true;
 }
 
@@ -525,7 +530,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.22 TEST | Solver watchdog",
+            "AutoGD 0.9.23 TEST | Long-level search",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -820,6 +825,12 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
 
             autogd::g_lastFailureReason.clear();
+            if (!solverFiles.useCapLadder) {
+                log::info(
+                    "AutoGD: long level (maxX {:.0f}) - using one full-cap 2000-state search; cap ladder disabled",
+                    dpcore::statsFromCsv(csv).maxX
+                );
+            }
             const std::string startArg =
                 "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
             const auto outputPath = (Mod::get()->getPersistentDir() /
@@ -1162,7 +1173,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.22-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.23-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();

@@ -43,6 +43,7 @@ struct DPInputEdge {
 struct GDsolverFiles {
     std::string dataDir;
     long long horizon = 0;
+    bool useCapLadder = true;
     std::string triggers;
     std::string objectGroups;
     std::string triggerExtensions;
@@ -153,13 +154,12 @@ public:
                     // Original GDsolver's safe full-level bound.
                     "--horizon", std::to_string(files.horizon),
 
-                    // Same base profile as the original mod: 8 workers, a
-                    // bounded 2,000-state frontier and a 125-state cap ladder.
+                    // Same worker and frontier limits as the original mod.
+                    // The cap ladder is added only for shorter levels below.
                     "--cap", "2000",
                     "--shipyq", "0.25",
                     "--shipvq", "1",
                     "--threads", "8",
-                    "--capladder", "125",
                     "--groupfire",
                     "--areaadd",
                     "--shadowstep=all",
@@ -182,6 +182,10 @@ public:
                     // The pinned core requires explicit shadow stepping.
                     "--shadowstep=all"
                 };
+                if (files.useCapLadder) {
+                    args.push_back("--capladder");
+                    args.push_back("125");
+                }
 
                 (void)objRectsPath;
                 (void)trigExtPath;
