@@ -52,8 +52,8 @@ file(READ "${GDSOLVER_MOD_DIR}/hooks_gamelayer.cpp" GDSOLVER_GAMELAYER_SOURCE)
 string(REPLACE
     "updateOverlays(this);"
     "/* GDsolver HUD intentionally disabled; AutoGD owns the screen. */"
-    GDSOLVER_GAMELAYER_SOURCE
     GDSOLVER_GAMELAYER_PATCHED
+    "${GDSOLVER_GAMELAYER_SOURCE}"
 )
 if (GDSOLVER_GAMELAYER_PATCHED STREQUAL GDSOLVER_GAMELAYER_SOURCE)
     message(FATAL_ERROR "Could not disable the GDsolver HUD call in hooks_gamelayer.cpp")
@@ -69,8 +69,8 @@ file(READ "${GDSOLVER_MOD_DIR}/notify.hpp" GDSOLVER_NOTIFY_SOURCE)
 string(REPLACE
     "n->show();"
     "/* GDsolver notifications disabled; AutoGD owns presentation. */"
-    GDSOLVER_NOTIFY_SOURCE
     GDSOLVER_NOTIFY_PATCHED
+    "${GDSOLVER_NOTIFY_SOURCE}"
 )
 if (GDSOLVER_NOTIFY_PATCHED STREQUAL GDSOLVER_NOTIFY_SOURCE)
     message(FATAL_ERROR "Could not suppress GDsolver toast notifications")
