@@ -713,7 +713,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         Ref<geode::Label> loadingSearchLabel;
         Ref<geode::Label> loadingProgress;
         bool loadingScreenVisible = false;
-        bool nativeOverlayPending = false;
         std::chrono::steady_clock::time_point searchStartedAt{};
         std::chrono::steady_clock::time_point lastLoadingRefresh{};
         long long lastLoadingSecond = -1;
@@ -728,22 +727,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         std::string failureReason;
         int statusCounter = 0;
     };
-
-    void onEnter() {
-        PlayLayer::onEnter();
-
-        auto* fields = m_fields.self();
-        if (!autogd::g_nativeOverlayPending || !autogd::autoPlayEnabled()) return;
-
-        fields->nativeOverlayPending = true;
-        fields->searchStartedAt = std::chrono::steady_clock::now();
-        fields->lastLoadingSecond = -1;
-        this->showLoadingScreen(
-            "PREPARING SEARCH",
-            "WAITING FOR GDsolver TO START"
-        );
-        log::info("AutoGD: prepared scene-level search overlay before native search");
-    }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
@@ -837,27 +820,14 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // Keep the legacy one-shot adapter only for AutoGD's diagnostic batch scan.
         if (!autogd::g_batchScan.active) {
             if (autogd::nativeGDsolverSessionActive()) {
-                fields->nativeOverlayPending = false;
                 autogd::g_nativeOverlayPending = false;
-                if (p1::g_dpShowSolution) {
-                    this->hideLoadingScreen();
-                    return;
-                }
-                if (!fields->loadingScreenVisible) {
-                    fields->searchStartedAt = std::chrono::steady_clock::now();
-                    fields->lastLoadingSecond = -1;
-                    this->showLoadingScreen(
-                        "SEARCHING FOR A COMPLETE ROUTE",
-                        "THE LEVEL WILL START WHEN A ROUTE IS READY"
-                    );
-                }
-                this->updateNativeLoadingTimer();
+                // Native search HUD is driven by GJBaseGameLayer::update in the
+                // same frame loop as GDsolver, not by this postUpdate hook.
+                this->hideLoadingScreen();
                 return;
             }
-            if (fields->nativeOverlayPending) {
-                // The native solver may be armed before its first gameplay tick.
-                // Keep the HUD alive while GDsolver performs its start-up work.
-                this->updateNativeLoadingTimer();
+            if (autogd::g_nativeOverlayPending) {
+                this->hideLoadingScreen();
                 return;
             }
             this->hideLoadingScreen();
@@ -1176,7 +1146,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         autogd::g_replayTick = 0;
         autogd::g_replayInputIndex = 0;
 
-        fields->nativeOverlayPending = false;
         autogd::g_nativeOverlayPending = false;
         fields->searchStarted = false;
         fields->replayStarted = false;
