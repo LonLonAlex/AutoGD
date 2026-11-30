@@ -59,7 +59,7 @@ configure_file(
 )
 string(REPLACE
     "#include \"mod/replaystep.hpp\""
-    "#include \"mod/replaystep.hpp\"\\n#include \"autogd_search_overlay.hpp\""
+    "#include \"mod/replaystep.hpp\"\n#include \"autogd_search_overlay.hpp\""
     GDSOLVER_GAMELAYER_WITH_AUTOGD_OVERLAY
     "${GDSOLVER_GAMELAYER_SOURCE}"
 )
