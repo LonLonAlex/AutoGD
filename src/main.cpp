@@ -450,7 +450,7 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
     // route would fall through the base floor in the synthetic world.
     const auto addGroundSurface = [&](GJGroundLayer* ground) {
         if (!ground) return;
-        const double groundY = static_cast<double>(ground->getPositionY());
+        const double groundY = static_cast<double>(ground->getGroundY());
         if (!std::isfinite(groundY)) return;
         if (!ground->isVisible() && !world.grounded) return;
         const double groundRight = std::max(
@@ -496,7 +496,17 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
             object->m_isPassable
         };
 
-        if (isHazard(object->m_objectType)) {
+        if (object->m_objectType == GameObjectType::Slope) {
+            // Do not turn the whole slope AABB into a vertical wall. Geometry
+            // Dash exposes the actual surface height at any X coordinate.
+            box.slope = true;
+            box.slopeFloorTop = object->slopeFloorTop();
+            box.slopeYLeft = object->slopeYPos(static_cast<float>(box.left));
+            box.slopeYRight = object->slopeYPos(static_cast<float>(box.right));
+        }
+
+        if (isHazard(object->m_objectType) ||
+            (object->m_objectType == GameObjectType::Slope && object->m_slopeIsHazard)) {
             world.hazards.push_back(box);
             world.maxY = std::max(world.maxY, box.top + 300.0);
         } else if (isPlatformerSolid(object->m_objectType)) {
