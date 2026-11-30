@@ -6,6 +6,7 @@
 // resulting input sequence in the real Geometry Dash game during playback.
 
 #include "GDsolverRoute.hpp"
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <atomic>
