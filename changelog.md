@@ -1,4 +1,14 @@
-# AutoGD 0.9.20 test
+# AutoGD 0.9.21 test
+
+- Replaced the reduced level export with a port of the pinned GDsolver mod's object and trigger exporters.
+- The worker writes the same object rows to both the in-memory level CSV and `objrects.txt`, which the live Trigger Shadow reads separately.
+- Added the original sidecar tables for trigger chains, object groups, area movement/editing, stop/multi triggers, force blocks, rotation gameplay, level settings, and level flags.
+- Passed the original Trigger Shadow options, shadow supply switches, area movement data, force ID data, rotation gameplay data, and shadow-step mode to the in-process core.
+- Preserved both player input bits when reading the solver plan and while replaying it in Geometry Dash.
+- Kept explicit UNAVAILABLE for mirror portal types 14/15; the pinned GDsolver core does not model them.
+- Tower/platformer levels remain unsupported by the original GDsolver and are refused before search.
+
+# AutoGD 0.9.20 test (historical)
 
 - Добавлен экспорт списка групп объектов в `autogd-objgroups.txt` и параметров обычных Move (ID 901) в `autogd-triggers.txt`.
 - GDsolver получает оба файла через `--objgroups` и `--triggers`, используя встроенную модель автономных и touch-triggered Move.

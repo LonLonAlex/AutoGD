@@ -4,12 +4,25 @@
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
 #include <Geode/binding/EffectGameObject.hpp>
+#include <Geode/binding/LocalLevelManager.hpp>
+#include <Geode/binding/SpawnTriggerGameObject.hpp>
+#include <Geode/binding/CountTriggerGameObject.hpp>
+#include <Geode/binding/ItemTriggerGameObject.hpp>
+#include <Geode/binding/EnterEffectObject.hpp>
+#include <Geode/binding/TriggerControlGameObject.hpp>
+#include <Geode/binding/RingObject.hpp>
+#include <Geode/binding/EventLinkTrigger.hpp>
+#include <Geode/binding/ForceBlockGameObject.hpp>
+#include <Geode/binding/RotateGameplayGameObject.hpp>
+#include <Geode/binding/GameOptionsTrigger.hpp>
+#include <Geode/binding/CameraTriggerGameObject.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 
 #include "GDsolverRoute.hpp"
+#include "GDsolverExport.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,18 +31,20 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <utility>
 
 using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.20-test";
+constexpr char const* kVersion = "0.9.21-test";
 
 GDsolverRoute g_route;
 
 bool g_replayActive = false;
 bool g_replayInjecting = false;
 bool g_replayButtonHeld = false;
+bool g_replayButtonHeld2 = false;
 std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
 std::string g_lastFailureReason;
@@ -216,6 +231,7 @@ bool startOfficialBatchScan() {
     g_replayActive = false;
     g_replayInjecting = false;
     g_replayButtonHeld = false;
+    g_replayButtonHeld2 = false;
     g_replayInputIndex = 0;
     g_replayTick = 0;
     g_lastFailureReason.clear();
@@ -324,275 +340,54 @@ bool isVisualOnlyTriggerId(int id) {
     }
 }
 
+int readLevelHeaderInt(const std::string& raw, const std::string& wanted, int fallback = -1) {
+    const auto end = raw.find(';');
+    if (end == std::string::npos) return fallback;
+    std::istringstream input(raw.substr(0, end));
+    std::string key, value;
+    while (std::getline(input, key, ',')) {
+        if (!std::getline(input, value, ',')) break;
+        if (key == wanted) {
+            try { return std::stoi(value); }
+            catch (...) { return fallback; }
+        }
+    }
+    return fallback;
+}
+
 bool buildStaticCubeLevelCsv(
     CCArray* objects,
     std::string& csv,
-    std::string& triggerCsv,
-    std::string& objectGroups,
+    GDsolverFiles& files,
     std::string& reason
 ) {
-    if (!objects) {
-        reason = "Level object list is unavailable";
+    auto* layer = PlayLayer::get();
+    if (!layer || !objects || layer->m_objects != objects) {
+        reason = "The active PlayLayer does not own this level object list";
         return false;
     }
 
-    auto* activeLayer = PlayLayer::get();
-    GameObject* antiCheatSpike = activeLayer ? activeLayer->m_anticheatSpike : nullptr;
-
-    std::ostringstream out;
-    std::ostringstream triggers;
-    std::ostringstream groups;
-    out << std::setprecision(9);
-    triggers << std::setprecision(9);
-    groups << "uid,groups\n";
-    out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\n";
-    triggers
-        << "uid,id,cx,cy,w,h,target,center,touch,spawn,dur,ox,oy,ease,erate,lockx,locky,"
-           "grav,gravmod,deg,ord,chan,sord,sordd,t360,lockrot\n";
-
-    std::size_t written = 0;
-    std::size_t groupedObjects = 0;
-    std::size_t moveTriggers = 0;
-    std::size_t ignoredSmallToBigEnterEffects = 0;
-    std::size_t ignoredOtherEnterEffects = 0;
+    // The pinned GDsolver core does not model mirror portal object types 14/15.
+    // Keep this explicit rather than letting an unknown portal disappear from
+    // the physics model and produce an unsafe route.
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
-        if (!object || object == antiCheatSpike) continue;
-
-        const int type = static_cast<int>(object->m_objectType);
-        const int objectId = object->m_objectID;
-
-        // GDsolver reads group membership from objgroups.txt, not from the
-        // geometry CSV's legacy "groups" column. Keep every membership (up to
-        // the engine's ten-group limit) so Move (901) can place its targets.
-        if (object->m_groupCount > 0 && object->m_groups) {
-            groups << object->m_uniqueID;
-            const int count = std::min(static_cast<int>(object->m_groupCount), 10);
-            for (int i = 0; i < count; ++i)
-                groups << " " << static_cast<int>((*object->m_groups)[i]);
-            groups << "\n";
-            ++groupedObjects;
-        }
-
-        // Export ordinary Move triggers to GDsolver's native trigger model.
-        // Move-To, camera-locked and Spawn-triggered Moves need extra semantics
-        // or metadata not included in this adapter, so reject them explicitly
-        // rather than silently treating their targets as stationary.
-        if (type == 20 && objectId == 901) {
-            auto* move = geode::cast::typeinfo_cast<EffectGameObject*>(object);
-            if (!move) {
-                reason = "Move Trigger ID 901 has no EffectGameObject data";
-                return false;
-            }
-            if (move->m_targetGroupID <= 0) continue;
-            if (move->m_isSpawnTriggered) {
-                reason = fmt::format(
-                    "Spawn-triggered Move ID 901 (uid {}) is not supported yet",
-                    object->m_uniqueID
-                );
-                return false;
-            }
-            if (move->m_useMoveTarget) {
-                reason = fmt::format(
-                    "Move-To ID 901 (uid {}) needs target-position metadata",
-                    object->m_uniqueID
-                );
-                return false;
-            }
-            if (move->m_lockToCameraX || move->m_lockToCameraY) {
-                reason = fmt::format(
-                    "Camera-locked Move ID 901 (uid {}) is not supported yet",
-                    object->m_uniqueID
-                );
-                return false;
-            }
-            if (std::fabs(move->m_moveModX - 1.0f) > 0.0001f ||
-                std::fabs(move->m_moveModY - 1.0f) > 0.0001f) {
-                reason = fmt::format(
-                    "Move ID 901 (uid {}) has custom player/camera step multipliers",
-                    object->m_uniqueID
-                );
-                return false;
-            }
-            const auto triggerRect = object->getObjectRect();
-            triggers
-                << object->m_uniqueID << ','
-                << objectId << ','
-                << (triggerRect.origin.x + triggerRect.size.width * 0.5f) << ','
-                << (triggerRect.origin.y + triggerRect.size.height * 0.5f) << ','
-                << triggerRect.size.width << ','
-                << triggerRect.size.height << ','
-                << move->m_targetGroupID << ','
-                << move->m_centerGroupID << ','
-                << (move->m_isTouchTriggered ? 1 : 0) << ','
-                << (move->m_isSpawnTriggered ? 1 : 0) << ','
-                << move->m_duration << ','
-                << move->m_moveOffset.x << ','
-                << move->m_moveOffset.y << ','
-                << static_cast<int>(move->m_easingType) << ','
-                << move->m_easingRate << ','
-                << (move->m_lockToPlayerX ? 1 : 0) << ','
-                << (move->m_lockToPlayerY ? 1 : 0) << ','
-                << move->m_gravityValue << ','
-                << move->m_gravityMod << ','
-                << move->m_rotationDegrees << ','
-                << move->m_ordValue << ','
-                << move->m_channelValue << ','
-                << move->m_spawnOrder << ','
-                << (move->m_spawnOrdered ? 1 : 0) << ','
-                << move->m_times360 << ','
-                << (move->m_lockObjectRotation ? 1 : 0) << '\n';
-            ++moveTriggers;
-            continue;
-        }
-
-        // Explicitly ignore ID 27: GD names it SmallToBigEnterEffect. It
-        // selects a visual enter/exit transition and has no collision/physics
-        // effect, so it must not make an otherwise solvable level unavailable.
-        if (type == 20 && objectId == 27) {
-            ++ignoredSmallToBigEnterEffects;
-            continue;
-        }
-
-        // The remaining enter-effect variants (IDs 22-28 and 55-59) are also
-        // visual-only channel settings, not gameplay modifiers.
-        if (type == 20 && isEnterEffectTriggerId(objectId)) {
-            ++ignoredOtherEnterEffects;
-            continue;
-        }
-
-        // Color-only triggers and harmless decorative objects do not affect
-        // route reachability.
-        if (type == 7 || type == 22 || type == 31 ||
-            (type == 20 && isVisualOnlyTriggerId(objectId))) {
-            continue;
-        }
-
-        const bool solid = type == 0;
-        const bool hazard = type == 2 || type == 47;
-        const bool oneWayPlatform = type == 21;
-        const bool slope = type == 25;
-        const bool speedPortal = type == 20 && isSpeedModifierId(objectId);
-
-        const bool supportedPortal =
-            type == 3 || type == 4 || type == 5 || type == 6 ||
-            type == 16 || type == 17 || type == 18 || type == 19 ||
-            type == 23 || type == 24 || type == 26 || type == 27 ||
-            type == 33 || type == 41;
-        const bool supportedPad =
-            type == 8 || type == 9 || type == 10 || type == 34 || type == 44;
-        const bool supportedOrb =
-            type == 11 || type == 12 || type == 13 || type == 29 ||
-            type == 32 || type == 35 || type == 37 || type == 38 || type == 43;
-
-        if (!solid && !hazard && !oneWayPlatform && !slope &&
-            !supportedPortal && !supportedPad && !supportedOrb && !speedPortal) {
-            if (type == 20) {
-                reason = fmt::format(
-                    "AutoGD {}: Unsupported trigger/modifier ID {} (object type {})",
-                    kVersion, objectId, type
-                );
-            } else if ((type == 14 || type == 15) &&
-                       (objectId == 45 || objectId == 46)) {
-                reason = fmt::format(
-                    "Mirror portal ID {} (object type {}) is not modelled by the pinned GDsolver core",
-                    objectId, type
-                );
-            } else if (type == 28 || type == 46) {
-                reason = fmt::format(
-                    "Teleport object ID {} needs extra destination data",
-                    objectId
-                );
-            } else if (type == 42) {
-                reason = fmt::format(
-                    "Gravity-toggle portal ID {} is not enabled in this build",
-                    objectId
-                );
-            } else {
-                reason = fmt::format(
-                    "Unsupported object type {} (ID {})",
-                    type, objectId
-                );
-            }
-            return false;
-        }
-
-        if (object->m_isDisabled) {
+        if (object && (static_cast<int>(object->m_objectType) == 14 ||
+                       static_cast<int>(object->m_objectType) == 15)) {
             reason = fmt::format(
-                "Initially disabled object type {} (ID {}) needs toggle data",
-                type, objectId
+                "Pinned GDsolver core does not model mirror portal ID {} (object type {})",
+                object->m_objectID, static_cast<int>(object->m_objectType)
             );
             return false;
         }
-
-        const auto rect = object->getObjectRect();
-        double sy0 = 0.0;
-        double sy1 = 0.0;
-        int slopeHazard = 0;
-        int slopeDirection = 0;
-        int slopeUphill = 0;
-        if (slope) {
-            sy0 = object->slopeYPos(rect.origin.x);
-            sy1 = object->slopeYPos(rect.origin.x + rect.size.width);
-            slopeHazard = object->m_slopeIsHazard ? 1 : 0;
-            slopeDirection = object->m_slopeDirection;
-            slopeUphill = object->m_slopeUphill ? 1 : 0;
-        }
-
-        // Keep Geometry Dash's original type; the native parser maps portals,
-        // pads, orbs, one-way platforms, slopes and hazards from these values.
-        out << objectId << ','
-            << type << ','
-            << (rect.origin.x + rect.size.width * 0.5f) << ','
-            << (rect.origin.y + rect.size.height * 0.5f) << ','
-            << std::fabs(rect.size.width) << ','
-            << std::fabs(rect.size.height) << ','
-            << 0 << ','
-            << object->m_uniqueID << ','
-            << object->m_objectRadius << ','
-            << object->getRotation() << ','
-            << sy0 << ','
-            << sy1 << ','
-            << slopeHazard << ','
-            << slopeDirection << ','
-            << slopeUphill << ','
-            << object->m_width << ','
-            << object->m_height << '\n';
-        ++written;
     }
 
-    if (moveTriggers > 0 || groupedObjects > 0) {
-        log::info(
-            "AutoGD {}: exported {} ordinary Move trigger(s) and {} grouped object(s)",
-            kVersion, moveTriggers, groupedObjects
-        );
-    }
-    if (ignoredSmallToBigEnterEffects > 0) {
-        log::info(
-            "AutoGD {}: skipped {} SmallToBig enter-effect trigger(s) (type 20, ID 27)",
-            kVersion,
-            ignoredSmallToBigEnterEffects
-        );
-    }
-    if (ignoredOtherEnterEffects > 0) {
-        log::info(
-            "AutoGD {}: skipped {} other visual enter-effect trigger(s)",
-            kVersion,
-            ignoredOtherEnterEffects
-        );
-    }
-
-    if (written == 0) {
-        reason = "No supported level geometry was found";
+    if (!exportGDsolverLevel(layer, csv, files, reason))
         return false;
-    }
 
-    csv = out.str();
-    triggerCsv = triggers.str();
-    objectGroups = groups.str();
     const auto stats = dpcore::statsFromCsv(csv);
     if (!stats.ok || !stats.unsupported.empty()) {
         reason = stats.unsupported.empty()
-            ? "The level data could not be parsed"
+            ? "GDsolver could not parse the exported level data"
             : stats.unsupported;
         return false;
     }
@@ -652,17 +447,22 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
                     this->handleButton(false, 1, true);
                     autogd::g_replayButtonHeld = false;
                 }
+                if (autogd::g_replayButtonHeld2) {
+                    this->handleButton(false, 1, false);
+                    autogd::g_replayButtonHeld2 = false;
+                }
             } else {
                 const auto& edges = autogd::g_route.edges();
                 while (autogd::g_replayInputIndex < edges.size() &&
                        edges[autogd::g_replayInputIndex].tick <= autogd::g_replayTick) {
-                    const bool down = edges[autogd::g_replayInputIndex].down;
-                    // Mark only our own button calls so the input guard below does not
-                    // discard the solver's planned edges.
+                    const auto& edge = edges[autogd::g_replayInputIndex];
+                    // GDsolver's mask has independent player 1 and player 2
+                    // buttons. Inject on the matching body (player1=false = P2).
                     autogd::g_replayInjecting = true;
-                    this->handleButton(down, 1, true);
+                    this->handleButton(edge.down, 1, !edge.player2);
                     autogd::g_replayInjecting = false;
-                    autogd::g_replayButtonHeld = down;
+                    if (edge.player2) autogd::g_replayButtonHeld2 = edge.down;
+                    else autogd::g_replayButtonHeld = edge.down;
                     ++autogd::g_replayInputIndex;
                 }
             }
@@ -719,7 +519,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.20 TEST | Official-level diagnostics",
+            "AutoGD 0.9.21 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -1000,11 +800,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
 
             std::string csv;
-            std::string triggerCsv;
-            std::string objectGroups;
+            autogd::GDsolverFiles solverFiles;
+            solverFiles.dataDir = (Mod::get()->getPersistentDir() / "gdsolver-data").string();
             std::string reason;
-            if (!autogd::buildStaticCubeLevelCsv(
-                    m_objects, csv, triggerCsv, objectGroups, reason)) {
+            if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, solverFiles, reason)) {
                 fields->failureReason = reason;
                 autogd::g_lastFailureReason = reason;
                 fields->failureReported = true;
@@ -1019,10 +818,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
             const auto outputPath = (Mod::get()->getPersistentDir() /
                 "autogd-route-plan.txt").string();
-            const auto triggersPath = (Mod::get()->getPersistentDir() /
-                "autogd-triggers.txt").string();
-            const auto groupsPath = (Mod::get()->getPersistentDir() /
-                "autogd-objgroups.txt").string();
 
             this->showLoadingScreen(
                 "SEARCHING FOR A COMPLETE ROUTE",
@@ -1038,8 +833,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                       m_objects->count());
 
             if (!autogd::g_route.start(
-                    csv, triggerCsv, objectGroups,
-                    outputPath, triggersPath, groupsPath, startArg)) {
+                    csv, std::move(solverFiles), outputPath, startArg)) {
                 autogd::releaseSearchFreeze(this);
                 fields->failureReason = fmt::format(
                     "Could not start route search (solver status {})",
@@ -1126,6 +920,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 this->handleButton(false, 1, true);
                 autogd::g_replayButtonHeld = false;
             }
+            if (autogd::g_replayButtonHeld2) {
+                this->handleButton(false, 1, false);
+                autogd::g_replayButtonHeld2 = false;
+            }
             fields->replayCompleted = true;
             this->updateStatusText();
         }
@@ -1136,7 +934,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // Geometry Dash calls destroyPlayer with its own anti-cheat spike as a
         // liveness check. It is not a real collision/death. Keep forwarding that
         // call to the original game function below, but do not fail the replay.
-        if (player == m_player1 && fields->replayStarted &&
+        if ((player == m_player1 || player == m_player2) && fields->replayStarted &&
             object != m_anticheatSpike) {
             fields->planFailedInGame = true;
             fields->replayStarted = false;
@@ -1145,6 +943,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             if (autogd::g_replayButtonHeld) {
                 this->handleButton(false, 1, true);
                 autogd::g_replayButtonHeld = false;
+            }
+            if (autogd::g_replayButtonHeld2) {
+                this->handleButton(false, 1, false);
+                autogd::g_replayButtonHeld2 = false;
             }
 
             const auto& edges = autogd::g_route.edges();
@@ -1195,12 +997,19 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             this->handleButton(false, 1, true);
             autogd::g_replayButtonHeld = false;
         }
+        if (autogd::g_replayButtonHeld2) {
+            this->handleButton(false, 1, false);
+            autogd::g_replayButtonHeld2 = false;
+        }
         autogd::g_replayTick = 0;
         autogd::g_replayInputIndex = 0;
 
         PlayLayer::resetLevel();
         // Keep retry deterministic even when GD carried a queued press over reset.
         this->handleButton(false, 1, true);
+        this->handleButton(false, 1, false);
+        autogd::g_replayButtonHeld = false;
+        autogd::g_replayButtonHeld2 = false;
         m_queuedButtons.clear();
         if (restartPlan) autogd::g_replayActive = true;
     }
@@ -1233,6 +1042,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (autogd::g_replayButtonHeld) {
             this->handleButton(false, 1, true);
             autogd::g_replayButtonHeld = false;
+        }
+        if (autogd::g_replayButtonHeld2) {
+            this->handleButton(false, 1, false);
+            autogd::g_replayButtonHeld2 = false;
         }
 
         // A scene-driven transition must never cancel the next level's solver:
@@ -1270,8 +1083,12 @@ private:
             this->handleButton(false, 1, true);
             autogd::g_replayButtonHeld = false;
         }
+        if (autogd::g_replayButtonHeld2) {
+            this->handleButton(false, 1, false);
+            autogd::g_replayButtonHeld2 = false;
+        }
 
-        log::info("AutoGD official scan: queued update-loop advance for {}",
+        log::info("AutoGD official scan: queued update-loop advance for {},
                   autogd::currentBatchLevelLabel());
     }
 
@@ -1285,6 +1102,7 @@ private:
         autogd::g_replayActive = false;
         autogd::g_replayInjecting = false;
         autogd::g_replayButtonHeld = false;
+        autogd::g_replayButtonHeld2 = false;
         autogd::g_replayInputIndex = 0;
         autogd::g_replayTick = 0;
         autogd::g_lastFailureReason.clear();
@@ -1304,6 +1122,10 @@ private:
         if (autogd::g_replayButtonHeld) {
             this->handleButton(false, 1, true);
             autogd::g_replayButtonHeld = false;
+        }
+        if (autogd::g_replayButtonHeld2) {
+            this->handleButton(false, 1, false);
+            autogd::g_replayButtonHeld2 = false;
         }
 
         const auto status = autogd::g_route.status();
@@ -1328,7 +1150,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.20-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.21-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();

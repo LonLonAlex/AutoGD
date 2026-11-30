@@ -1,6 +1,6 @@
 #pragma once
 
-// AutoGD's native adapter for the GDsolver reachability-DP core.
+// AutoGD's native adapter for the pinned, unmodified GDsolver reachability-DP core.
 // The solver runs on a worker thread; Geometry Dash is never blocked by the search.
 #include <dpcore.hpp>
 
@@ -17,11 +17,14 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -30,6 +33,30 @@ namespace autogd {
 struct DPInputEdge {
     long long tick = 0;
     bool down = false;
+    bool player2 = false;
+};
+
+// The native core's Trigger Shadow reads a family of sidecar files from one
+// data directory. Keep them together so an in-process solve receives the same
+// inputs as the official GDsolver mod's menu-Solve path.
+struct GDsolverFiles {
+    std::string dataDir;
+    std::string triggers;
+    std::string objectGroups;
+    std::string triggerExtensions;
+    std::string multi;
+    std::string stopDump;
+    std::string areaEffects;
+    std::string areaTargets;
+    std::string items;
+    std::string levelSettings;
+    std::string levelFlags;
+    std::string levelString;
+    std::string objRects;
+    std::string areaEdit;
+    std::string areas;
+    std::string forceBlocks;
+    std::string rotGameplay;
 };
 
 class GDsolverRoute {
@@ -49,11 +76,8 @@ public:
 
     bool start(
         std::string csv,
-        std::string triggerCsv,
-        std::string objectGroups,
+        GDsolverFiles files,
         std::string planPath,
-        std::string triggersPath,
-        std::string groupsPath,
         std::string startArg
     ) {
         std::lock_guard<std::mutex> guard(m_mutex);
@@ -67,49 +91,97 @@ public:
         // Clear cancellation on the caller thread before the worker exists.
         // Clearing it inside the worker races with an immediate cancelAndReset().
         dpcore::cancel(false);
-        m_worker = std::thread([this, csv = std::move(csv),
-                                triggerCsv = std::move(triggerCsv),
-                                objectGroups = std::move(objectGroups),
+        m_worker = std::thread([this, csv = std::move(csv), files = std::move(files),
                                 planPath = std::move(planPath),
-                                triggersPath = std::move(triggersPath),
-                                groupsPath = std::move(groupsPath),
                                 startArg = std::move(startArg)]() mutable {
             try {
-                // Cancellation is owned by start()/cancelAndReset(); do not
-                // clear it here, or an immediate disable could be lost.
+                std::filesystem::create_directories(files.dataDir);
                 std::remove(planPath.c_str());
-                {
-                    std::ofstream triggerFile(triggersPath, std::ios::out | std::ios::trunc);
-                    std::ofstream groupsFile(groupsPath, std::ios::out | std::ios::trunc);
-                    if (!triggerFile || !groupsFile)
-                        throw std::runtime_error("Could not create GDsolver trigger/group metadata files");
-                    triggerFile << triggerCsv;
-                    groupsFile << objectGroups;
-                    triggerFile.close();
-                    groupsFile.close();
-                    if (!triggerFile || !groupsFile)
-                        throw std::runtime_error("Could not write GDsolver trigger/group metadata files");
-                }
-                // Keep the search to one worker and below normal Windows
-                // scheduling priority: it must not starve Geometry Dash's
-                // render/audio threads while the route is being found.
+
+                const auto filePath = [&](const char* name) {
+                    return (std::filesystem::path(files.dataDir) / name).string();
+                };
+                const auto writeFile = [&](const char* name, const std::string& content) {
+                    const auto path = filePath(name);
+                    std::ofstream out(path, std::ios::out | std::ios::trunc | std::ios::binary);
+                    if (!out) throw std::runtime_error(std::string("Could not create GDsolver file: ") + name);
+                    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+                    out.close();
+                    if (!out) throw std::runtime_error(std::string("Could not write GDsolver file: ") + name);
+                    return path;
+                };
+
+                const auto objRectsPath = writeFile("objrects.txt", files.objRects);
+                const auto triggersPath = writeFile("triggers.txt", files.triggers);
+                const auto groupsPath = writeFile("objgroups.txt", files.objectGroups);
+                const auto trigExtPath = writeFile("trigext.txt", files.triggerExtensions);
+                const auto areaEditPath = writeFile("areaedit.txt", files.areaEdit);
+                const auto areasPath = writeFile("areas.txt", files.areas);
+                const auto forceBlocksPath = writeFile("forceblocks.txt", files.forceBlocks);
+                const auto rotGameplayPath = writeFile("rotgameplay.txt", files.rotGameplay);
+                const auto multiPath = writeFile("multi.txt", files.multi);
+                const auto stopPath = writeFile("stopdump.txt", files.stopDump);
+                const auto areaEffectPath = writeFile("areaeffect.txt", files.areaEffects);
+                const auto areaTargetsPath = writeFile("areatargets.txt", files.areaTargets);
+                const auto itemsPath = writeFile("items.txt", files.items);
+                const auto settingsPath = writeFile("levelsettings.txt", files.levelSettings);
+                const auto levelFlagsPath = writeFile("levelflags.txt", files.levelFlags);
+                const auto levelStringPath = writeFile("levelstr.lvl", files.levelString);
+
+                // Keep the search below normal Windows scheduling priority so
+                // it does not starve Geometry Dash's render/audio threads.
                 const std::vector<std::string> args{
                     "--out", planPath,
                     "--triggers", triggersPath,
                     "--objgroups", groupsPath,
+                    "--levelsettings", settingsPath,
+                    "--areas", areasPath,
+                    "--forceids", forceBlocksPath,
+                    "--rotgameplay", rotGameplayPath,
+                    "--levelflags", levelFlagsPath,
                     "--start", startArg,
-                    // Match the current original GDsolver mod's measured base profile:
-                    // 8 workers, a bounded 2,000-state frontier, and its 125-state
-                    // cap ladder. The ladder widens only when the narrow pass needs it.
+
+                    // Same base profile as the original mod: 8 workers, a
+                    // bounded 2,000-state frontier and a 125-state cap ladder.
                     "--cap", "2000",
                     "--shipyq", "0.25",
                     "--shipvq", "1",
                     "--threads", "8",
                     "--capladder", "125",
                     "--groupfire",
-                    // The current core requires explicit shadow stepping.
+                    "--areaadd",
+                    "--shadowstep=all",
+
+                    // Mirror the original mod's menu-Solve Trigger Shadow setup.
+                    // This is essential: it supplies live trigger state, event
+                    // transitions, world geometry and camera/scale information.
+                    "--trigshadowlive", files.dataDir + "," + files.dataDir,
+                    "--trigshadowevents",
+                    "--trigshadowopts",
+                    "all,cammodel=" + levelStringPath + ",scale=" + levelStringPath +
+                        ",camlock,screen,settings",
+                    "--trigshadowworld",
+                    "--trigsupply-all",
+                    "--trigsupplytake",
+                    "--trigsupplycam",
+                    "--trigsupplyarea",
+                    "--camyband",
+
+                    // The pinned core requires explicit shadow stepping.
                     "--shadowstep=all"
                 };
+
+                (void)objRectsPath;
+                (void)trigExtPath;
+                (void)areaEditPath;
+                (void)areasPath;
+                (void)forceBlocksPath;
+                (void)rotGameplayPath;
+                (void)multiPath;
+                (void)stopPath;
+                (void)areaEffectPath;
+                (void)areaTargetsPath;
+
                 const int rc = dpcore::solveInProcess(csv, args);
                 const auto outcome = dpcore::outcome();
 
@@ -128,13 +200,19 @@ public:
                         char* endMask = nullptr;
                         const auto tick = std::strtoll(line.c_str() + 6, &endTick, 10);
                         const auto mask = std::strtol(line.c_str() + comma + 1, &endMask, 10);
-                        if (endTick != line.c_str() + comma || endMask == line.c_str() + comma + 1)
+                        if (endTick != line.c_str() + comma ||
+                            endMask == line.c_str() + comma + 1)
                             continue;
-                        const int currentMask = static_cast<int>(mask) & 1;
-                        if (currentMask != previousMask) {
-                            edges.push_back({tick, currentMask != 0});
-                            previousMask = currentMask;
-                        }
+
+                        // GDsolver's input mask is bit 0 = player 1, bit 1 = player 2.
+                        // Preserve both rising and falling edges; dropping bit 1 makes
+                        // two-player routes (notably Hexagon Force) impossible to replay.
+                        const int currentMask = static_cast<int>(mask) & 3;
+                        if ((currentMask ^ previousMask) & 1)
+                            edges.push_back({tick, (currentMask & 1) != 0, false});
+                        if ((currentMask ^ previousMask) & 2)
+                            edges.push_back({tick, (currentMask & 2) != 0, true});
+                        previousMask = currentMask;
                     }
                     if (planOpened && !input.bad()) {
                         {
@@ -148,9 +226,16 @@ public:
                 } else if (!outcome.unsupported.empty()) {
                     m_error = "Unsupported level: " + outcome.unsupported;
                 } else {
-                    m_error = "DP did not find a complete route (verdict " +
-                        std::to_string(outcome.verdict) + ", code " +
-                        std::to_string(rc) + ")";
+                    std::ostringstream error;
+                    error << "DP did not find a complete route (verdict " << outcome.verdict
+                          << ", code " << rc << ", deepest tick " << outcome.deepT
+                          << ", deepest x " << outcome.deepX
+                          << ", cap hits " << outcome.capHits;
+                    if (outcome.resimDead >= 0)
+                        error << ", resim death tick " << outcome.resimDead
+                              << " (" << (outcome.resimWhy ? outcome.resimWhy : "unknown") << ")";
+                    error << ')';
+                    m_error = error.str();
                 }
             } catch (const std::exception& e) {
                 m_error = e.what();
@@ -160,9 +245,8 @@ public:
             m_status.store(Status::Failed, std::memory_order_release);
         });
 #ifdef _WIN32
-        if (m_worker.joinable()) {
+        if (m_worker.joinable())
             SetThreadPriority(m_worker.native_handle(), THREAD_PRIORITY_BELOW_NORMAL);
-        }
 #endif
         return true;
     }
@@ -193,7 +277,6 @@ public:
         return m_error;
     }
 
-    // The core publishes this snapshot specifically for polling from another thread.
     dpcore::SolveProgress progress() const {
         return dpcore::progress();
     }
