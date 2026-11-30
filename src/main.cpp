@@ -289,11 +289,15 @@ void launchBatchLevel() {
 bool startOfficialBatchScan() {
     if (g_batchScan.active) return false;
 
+    g_usePlatformerRoute = false;
+    g_platformerRoute.cancelAndReset();
     g_route.cancelAndReset();
     g_replayActive = false;
     g_replayInjecting = false;
     g_replayButtonHeld = false;
     g_replayButtonHeld2 = false;
+    g_replayLeftHeld = false;
+    g_replayRightHeld = false;
     g_replayInputIndex = 0;
     g_replayTick = 0;
     g_lastFailureReason.clear();
@@ -1185,15 +1189,13 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             this->hideLoadingScreen();
             // A previous attempt or the play-button click can leave a stale
             // queued/held jump. Start every replay from a neutral input state.
-            autogd::g_replayActive = false;
-            this->handleButton(false, 1, true);
-            autogd::g_replayButtonHeld = false;
+            autogd::releaseReplayButtons(this);
             m_queuedButtons.clear();
 
             autogd::g_replayInputIndex = 0;
             autogd::g_replayTick = 0;
             PlayLayer::resetLevel();
-            this->handleButton(false, 1, true);
+            autogd::releaseReplayButtons(this);
             m_queuedButtons.clear();
             m_started = true;
             autogd::g_searchFreezeRequested = false;
@@ -1206,15 +1208,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         if (!m_player1->m_isDead && getCurrentPercent() >= 100.0f) {
-            autogd::g_replayActive = false;
-            if (autogd::g_replayButtonHeld) {
-                this->handleButton(false, 1, true);
-                autogd::g_replayButtonHeld = false;
-            }
-            if (autogd::g_replayButtonHeld2) {
-                this->handleButton(false, 1, false);
-                autogd::g_replayButtonHeld2 = false;
-            }
+            autogd::releaseReplayButtons(this);
             fields->replayCompleted = true;
             this->updateStatusText();
         }
@@ -1229,16 +1223,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             object != m_anticheatSpike) {
             fields->planFailedInGame = true;
             fields->replayStarted = false;
-            autogd::g_replayActive = false;
-
-            if (autogd::g_replayButtonHeld) {
-                this->handleButton(false, 1, true);
-                autogd::g_replayButtonHeld = false;
-            }
-            if (autogd::g_replayButtonHeld2) {
-                this->handleButton(false, 1, false);
-                autogd::g_replayButtonHeld2 = false;
-            }
+            autogd::releaseReplayButtons(this);
 
             const auto& edges = autogd::activeRouteEdges();
             const long long nextInputTick =
@@ -1283,24 +1268,13 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             autogd::autoPlayEnabled() &&
             !fields->planFailedInGame;
 
-        autogd::g_replayActive = false;
-        if (autogd::g_replayButtonHeld) {
-            this->handleButton(false, 1, true);
-            autogd::g_replayButtonHeld = false;
-        }
-        if (autogd::g_replayButtonHeld2) {
-            this->handleButton(false, 1, false);
-            autogd::g_replayButtonHeld2 = false;
-        }
+        autogd::releaseReplayButtons(this);
         autogd::g_replayTick = 0;
         autogd::g_replayInputIndex = 0;
 
         PlayLayer::resetLevel();
         // Keep retry deterministic even when GD carried a queued press over reset.
-        this->handleButton(false, 1, true);
-        this->handleButton(false, 1, false);
-        autogd::g_replayButtonHeld = false;
-        autogd::g_replayButtonHeld2 = false;
+        autogd::releaseReplayButtons(this);
         m_queuedButtons.clear();
         if (restartPlan) autogd::g_replayActive = true;
     }
@@ -1329,15 +1303,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             autogd::g_batchScan.transitionFrom = nullptr;
         }
 
-        autogd::g_replayActive = false;
-        if (autogd::g_replayButtonHeld) {
-            this->handleButton(false, 1, true);
-            autogd::g_replayButtonHeld = false;
-        }
-        if (autogd::g_replayButtonHeld2) {
-            this->handleButton(false, 1, false);
-            autogd::g_replayButtonHeld2 = false;
-        }
+        autogd::releaseReplayButtons(this);
 
         // A scene-driven transition must never cancel the next level's solver:
         // the new PlayLayer may already have reached its first postUpdate.
@@ -1370,15 +1336,7 @@ private:
             std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
         this->hideLoadingScreen();
 
-        autogd::g_replayActive = false;
-        if (autogd::g_replayButtonHeld) {
-            this->handleButton(false, 1, true);
-            autogd::g_replayButtonHeld = false;
-        }
-        if (autogd::g_replayButtonHeld2) {
-            this->handleButton(false, 1, false);
-            autogd::g_replayButtonHeld2 = false;
-        }
+        autogd::releaseReplayButtons(this);
 
         log::info("AutoGD official scan: queued update-loop advance for {}",
                   autogd::currentBatchLevelLabel());
@@ -1412,15 +1370,7 @@ private:
             p1::endSession("autoplay_disabled");
         autogd::releaseSearchFreeze(this);
         this->hideLoadingScreen();
-        autogd::g_replayActive = false;
-        if (autogd::g_replayButtonHeld) {
-            this->handleButton(false, 1, true);
-            autogd::g_replayButtonHeld = false;
-        }
-        if (autogd::g_replayButtonHeld2) {
-            this->handleButton(false, 1, false);
-            autogd::g_replayButtonHeld2 = false;
-        }
+        autogd::releaseReplayButtons(this);
 
         const auto status = autogd::activeRouteStatus();
         if (fields->searchStarted || fields->replayStarted ||
@@ -1712,6 +1662,25 @@ private:
                 }
             }
         } else {
+            if (autogd::g_usePlatformerRoute) {
+            const auto routeProgress = autogd::g_platformerRoute.progress();
+            levelX = routeProgress.x;
+            tick = routeProgress.tick;
+            tickFrom = routeProgress.from;
+            tickHorizon = routeProgress.horizon;
+            activeStates = routeProgress.alive;
+            const long long total = std::max<long long>(0, tickHorizon - tickFrom);
+            if (routeProgress.running && total > 0) {
+                searchFraction = static_cast<double>(
+                    std::max<long long>(0, tick - tickFrom)
+                ) / static_cast<double>(total);
+                phase = "PLATFORMER 2D SEARCH";
+            } else if (autogd::activeRouteWatchdogTriggered()) {
+                phase = "PLATFORMER WATCHDOG";
+            } else {
+                phase = "PREPARING / VERIFYING";
+            }
+        } else {
             const auto routeProgress = autogd::g_route.progress();
             levelX = routeProgress.x;
             tick = routeProgress.tick;
@@ -1729,6 +1698,7 @@ private:
             } else {
                 phase = "PREPARING / VERIFYING";
             }
+        }
         }
 
         const double safeLevelLength = std::max(0.0, static_cast<double>(levelLength));
