@@ -3,7 +3,6 @@
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
-#include <Geode/binding/FMODAudioEngine.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -23,7 +22,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.18-test";
+constexpr char const* kVersion = "0.9.19-test";
 
 GDsolverRoute g_route;
 
@@ -91,31 +90,21 @@ struct OfficialBatchScan {
 
 OfficialBatchScan g_batchScan;
 
-// Keep the level simulation running during route search, but suppress SFX
-// so repeated background deaths do not spam the death sound. Music is on a
-// separate channel and remains audible.
-bool g_searchSfxMuted = false;
-float g_searchSfxOriginalVolume = 1.f;
+// Freeze only the active PlayLayer simulation while GDsolver searches.
+// Keep the original update path running so postUpdate can poll the worker.
+bool g_searchFreezeRequested = false;
+bool g_searchFreezeActive = false;
+bool g_searchFreezeOriginalGameStarted = false;
+PlayLayer* g_searchFreezeLayer = nullptr;
 
-void setSearchSfxMuted(bool muted) {
-    if (muted) {
-        if (g_searchSfxMuted) return;
-
-        auto* audio = FMODAudioEngine::sharedEngine();
-        if (!audio) return;
-
-        g_searchSfxOriginalVolume = audio->getEffectsVolume();
-        audio->setEffectsVolume(0.f);
-        g_searchSfxMuted = true;
-        log::info("AutoGD: muted sound effects during GDsolver search; music remains enabled");
-        return;
+void releaseSearchFreeze(PlayLayer* layer, bool clearRequest = true) {
+    if (layer && g_searchFreezeActive && g_searchFreezeLayer == layer) {
+        layer->m_started = g_searchFreezeOriginalGameStarted;
+        g_searchFreezeActive = false;
+        g_searchFreezeLayer = nullptr;
+        log::info("AutoGD: restored PlayLayer start state after route search");
     }
-
-    if (!g_searchSfxMuted) return;
-    if (auto* audio = FMODAudioEngine::sharedEngine())
-        audio->setEffectsVolume(g_searchSfxOriginalVolume);
-    g_searchSfxMuted = false;
-    log::info("AutoGD: restored sound effects volume after GDsolver search");
+    if (clearRequest) g_searchFreezeRequested = false;
 }
 
 std::string csvEscape(const std::string& value) {
@@ -160,7 +149,7 @@ std::string currentBatchLevelLabel() {
 }
 
 void finishBatchScan() {
-    setSearchSfxMuted(false);
+    releaseSearchFreeze(PlayLayer::get());
     if (g_batchScan.report.is_open()) {
         g_batchScan.report.flush();
         g_batchScan.report.close();
@@ -242,6 +231,7 @@ bool startOfficialBatchScan() {
     g_batchScan.report << "level_id,level_name,result,percent,tick,details\n";
     g_batchScan.report.flush();
     g_batchScan.active = true;
+    g_searchFreezeRequested = true;
     Mod::get()->setSavedValue<bool>("auto-play", true);
     launchBatchLevel();
     return true;
@@ -512,6 +502,43 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
 
 // Apply planned edges at the game's physics-step boundary, not per render frame.
 class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
+    void update(float dt) {
+        auto* activeLayer = PlayLayer::get();
+        const bool isActivePlayLayer =
+            activeLayer && static_cast<GJBaseGameLayer*>(activeLayer) == this;
+
+        if (isActivePlayLayer) {
+            // Carry the freeze request across automatic scene replacement.
+            if (autogd::g_searchFreezeActive &&
+                autogd::g_searchFreezeLayer != activeLayer) {
+                autogd::g_searchFreezeActive = false;
+                autogd::g_searchFreezeLayer = nullptr;
+            }
+
+            const auto solverStatus = autogd::g_route.status();
+            const bool keepGameplayFrozen =
+                autogd::g_searchFreezeRequested &&
+                autogd::autoPlayEnabled() &&
+                !autogd::g_replayActive &&
+                (solverStatus != autogd::GDsolverRoute::Status::Failed ||
+                 autogd::g_batchScan.active);
+
+            if (keepGameplayFrozen) {
+                if (!autogd::g_searchFreezeActive) {
+                    autogd::g_searchFreezeOriginalGameStarted = activeLayer->m_started;
+                    autogd::g_searchFreezeLayer = activeLayer;
+                    autogd::g_searchFreezeActive = true;
+                    log::info("AutoGD: freezing level simulation during GDsolver search");
+                }
+                activeLayer->m_started = false;
+            } else {
+                autogd::releaseSearchFreeze(activeLayer);
+            }
+        }
+
+        GJBaseGameLayer::update(dt);
+    }
+
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto* activeLayer = PlayLayer::get();
         const bool isActivePlayLayer =
@@ -591,7 +618,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.18 TEST | Official-level diagnostics",
+            "AutoGD 0.9.19 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -903,7 +930,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                       m_objects->count());
 
             if (!autogd::g_route.start(csv, outputPath, startArg)) {
-                autogd::setSearchSfxMuted(false);
+                autogd::releaseSearchFreeze(this);
                 fields->failureReason = fmt::format(
                     "Could not start route search (solver status {})",
                     static_cast<int>(autogd::g_route.status())
@@ -916,7 +943,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
 
             fields->searchStarted = true;
-            autogd::setSearchSfxMuted(true);
+            autogd::g_searchFreezeRequested = true;
             log::info("AutoGD: {} GDsolver worker started",
                       autogd::g_batchScan.active
                           ? autogd::currentBatchLevelLabel()
@@ -926,14 +953,15 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         if (status == autogd::GDsolverRoute::Status::Searching) {
-            autogd::setSearchSfxMuted(true);
+            autogd::g_searchFreezeRequested = true;
             this->updateLoadingTimer();
             this->updateStatusText();
             return;
         }
 
         if (status == autogd::GDsolverRoute::Status::Failed) {
-            autogd::setSearchSfxMuted(false);
+            if (!autogd::g_batchScan.active)
+                autogd::releaseSearchFreeze(this);
             fields->failureReason = autogd::g_route.error();
             autogd::g_lastFailureReason = fields->failureReason;
             fields->failureReported = true;
@@ -955,9 +983,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (status != autogd::GDsolverRoute::Status::Ready) return;
 
         if (!fields->replayStarted) {
-            // Resume the game only after the solver has a route; resetLevel
-            // then starts playback from a clean spawn position.
-            autogd::setSearchSfxMuted(false);
+            // Restore the saved layer state, then reset. The original state
+            // can be "not started" because AutoGD launches before the first
+            // player click, so explicitly start gameplay after the reset.
+            autogd::releaseSearchFreeze(this);
             this->hideLoadingScreen();
             // A previous attempt or the play-button click can leave a stale
             // queued/held jump. Start every replay from a neutral input state.
@@ -971,6 +1000,9 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             PlayLayer::resetLevel();
             this->handleButton(false, 1, true);
             m_queuedButtons.clear();
+            m_started = true;
+            autogd::g_searchFreezeRequested = false;
+            log::info("AutoGD: started gameplay for route playback");
 
             fields->replayStarted = true;
             autogd::g_replayActive = true;
@@ -1067,10 +1099,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         const bool expectedBatchTransition =
             autogd::g_batchScan.active && autogd::g_batchScan.transitionFrom == this;
-        // The outgoing layer must not restore volume after the incoming
-        // batch level has already started its own search.
-        if (!expectedBatchTransition)
-            autogd::setSearchSfxMuted(false);
+        // Keep the freeze request across an automatic batch scene transition.
+        autogd::releaseSearchFreeze(this, !expectedBatchTransition);
         this->hideLoadingScreen();
 
         if (autogd::g_batchScan.active && !expectedBatchTransition) {
@@ -1120,7 +1150,6 @@ private:
         if (!fields) return;
         const float batchPercent = m_player1 ? getCurrentPercent() : 0.0f;
         autogd::writeBatchRow(result, details, batchPercent, autogd::g_replayTick);
-        autogd::setSearchSfxMuted(false);
         autogd::g_batchScan.advancePending = true;
         autogd::g_batchScan.advanceAt =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
@@ -1159,7 +1188,7 @@ private:
     }
 
     void stopAutomation(Fields* fields) {
-        autogd::setSearchSfxMuted(false);
+        autogd::releaseSearchFreeze(this);
         this->hideLoadingScreen();
         autogd::g_replayActive = false;
         if (autogd::g_replayButtonHeld) {
@@ -1189,7 +1218,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.18-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.19-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
