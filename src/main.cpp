@@ -1036,59 +1036,87 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                     : "CHECKING GAME MODE AND READING LEVEL OBJECTS"
             );
 
-            if (m_isPlatformer || m_player1->m_isShip || m_player1->m_isBird ||
-                m_player1->m_isBall || m_player1->m_isDart ||
-                m_player1->m_isRobot || m_player1->m_isSpider ||
-                m_player1->m_isSwing) {
-                fields->failureReason = "This mode is not supported yet";
-                autogd::g_lastFailureReason = fields->failureReason;
-                fields->failureReported = true;
-                this->hideLoadingScreen();
-                this->updateStatusText();
-                return;
-            }
+            bool searchStarted = false;
 
-            std::string csv;
-            autogd::GDsolverFiles solverFiles;
-            solverFiles.dataDir = (Mod::get()->getPersistentDir() / "gdsolver-data").string();
-            std::string reason;
-            if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, solverFiles, reason)) {
-                fields->failureReason = reason;
-                autogd::g_lastFailureReason = reason;
-                fields->failureReported = true;
-                log::warn("AutoGD: level route unavailable: {}", reason);
-                this->hideLoadingScreen();
-                this->updateStatusText();
-                return;
-            }
+            if (autogd::g_usePlatformerRoute) {
+                autogd::PlatformerWorldData world;
+                std::string reason;
+                if (!autogd::buildPlatformerWorld(this, world, reason)) {
+                    fields->failureReason = reason;
+                    autogd::g_lastFailureReason = reason;
+                    fields->failureReported = true;
+                    log::warn("AutoGD platformer: map unavailable: {}", reason);
+                    this->hideLoadingScreen();
+                    this->updateStatusText();
+                    return;
+                }
 
-            autogd::g_lastFailureReason.clear();
-            if (!solverFiles.useCapLadder) {
-                log::info(
-                    "AutoGD: long level (maxX {:.0f}) - using one full-cap 2000-state search; cap ladder disabled",
-                    dpcore::statsFromCsv(csv).maxX
+                autogd::g_lastFailureReason.clear();
+                this->showLoadingScreen(
+                    "SEARCHING PLATFORMER ROUTE",
+                    "2D SEARCH: LEFT / RIGHT / JUMP"
                 );
+                fields->searchStartedAt = std::chrono::steady_clock::now();
+                fields->lastLoadingSecond = -1;
+                log::info("AutoGD: starting independent platformer 2D search; objects={}",
+                          m_objects->count());
+                searchStarted = autogd::g_platformerRoute.start(std::move(world));
+            } else {
+                if (m_isPlatformer || m_player1->m_isShip || m_player1->m_isBird ||
+                    m_player1->m_isBall || m_player1->m_isDart ||
+                    m_player1->m_isRobot || m_player1->m_isSpider ||
+                    m_player1->m_isSwing) {
+                    fields->failureReason = "This non-platformer game mode is not supported by the route adapter";
+                    autogd::g_lastFailureReason = fields->failureReason;
+                    fields->failureReported = true;
+                    this->hideLoadingScreen();
+                    this->updateStatusText();
+                    return;
+                }
+
+                std::string csv;
+                autogd::GDsolverFiles solverFiles;
+                solverFiles.dataDir = (Mod::get()->getPersistentDir() / "gdsolver-data").string();
+                std::string reason;
+                if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, solverFiles, reason)) {
+                    fields->failureReason = reason;
+                    autogd::g_lastFailureReason = reason;
+                    fields->failureReported = true;
+                    log::warn("AutoGD: level route unavailable: {}", reason);
+                    this->hideLoadingScreen();
+                    this->updateStatusText();
+                    return;
+                }
+
+                autogd::g_lastFailureReason.clear();
+                if (!solverFiles.useCapLadder) {
+                    log::info(
+                        "AutoGD: long level (maxX {:.0f}) - using one full-cap 2000-state search; cap ladder disabled",
+                        dpcore::statsFromCsv(csv).maxX
+                    );
+                }
+                const std::string startArg =
+                    "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
+                const auto outputPath = (Mod::get()->getPersistentDir() /
+                    "autogd-route-plan.txt").string();
+
+                this->showLoadingScreen(
+                    "SEARCHING FOR A COMPLETE ROUTE",
+                    "THE LEVEL WILL START WHEN A ROUTE IS READY"
+                );
+                fields->searchStartedAt = std::chrono::steady_clock::now();
+                fields->lastLoadingSecond = -1;
+
+                log::info("AutoGD: {} starting GDsolver; objects={}",
+                          autogd::g_batchScan.active
+                              ? autogd::currentBatchLevelLabel()
+                              : "single-level run",
+                          m_objects->count());
+                searchStarted = autogd::g_route.start(
+                    csv, std::move(solverFiles), outputPath, startArg);
             }
-            const std::string startArg =
-                "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
-            const auto outputPath = (Mod::get()->getPersistentDir() /
-                "autogd-route-plan.txt").string();
 
-            this->showLoadingScreen(
-                "SEARCHING FOR A COMPLETE ROUTE",
-                "THE LEVEL WILL START WHEN A ROUTE IS READY"
-            );
-            fields->searchStartedAt = std::chrono::steady_clock::now();
-            fields->lastLoadingSecond = -1;
-
-            log::info("AutoGD: {} starting GDsolver; objects={}",
-                      autogd::g_batchScan.active
-                          ? autogd::currentBatchLevelLabel()
-                          : "single-level run",
-                      m_objects->count());
-
-            if (!autogd::g_route.start(
-                    csv, std::move(solverFiles), outputPath, startArg)) {
+            if (!searchStarted) {
                 autogd::releaseSearchFreeze(this);
                 fields->failureReason = fmt::format(
                     "Could not start route search (solver status {})",
@@ -1103,10 +1131,12 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
             fields->searchStarted = true;
             autogd::g_searchFreezeRequested = true;
-            log::info("AutoGD: {} GDsolver worker started",
-                      autogd::g_batchScan.active
-                          ? autogd::currentBatchLevelLabel()
-                          : "single-level run");
+            log::info("AutoGD: {} route-search worker started",
+                      autogd::g_usePlatformerRoute
+                          ? "platformer 2D"
+                          : (autogd::g_batchScan.active
+                              ? autogd::currentBatchLevelLabel()
+                              : "single-level GDsolver"));
             this->updateStatusText();
             return;
         }
