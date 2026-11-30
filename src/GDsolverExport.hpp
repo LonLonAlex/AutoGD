@@ -225,7 +225,7 @@ inline void writeObjRectsTo(Out& rf, GJBaseGameLayer* l) {
     // collides: GD only hands it to destroyPlayer as a check (hooks_playlayer.cpp). Written out,
     // the model read it as a hazard on the spawn point and a ship or ball start died on tick 2
     // (two custom levels).
-    PlayLayer* const pl = typeinfo_cast<PlayLayer*>(l);
+    PlayLayer* const pl = geode::cast::typeinfo_cast<PlayLayer*>(l);
     GameObject* const anticheat = pl ? pl->m_anticheatSpike : nullptr;
     for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
         if (!obj || obj == anticheat) continue;
