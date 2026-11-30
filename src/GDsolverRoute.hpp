@@ -20,6 +20,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -46,7 +47,15 @@ public:
         }
     }
 
-    bool start(std::string csv, std::string planPath, std::string startArg) {
+    bool start(
+        std::string csv,
+        std::string triggerCsv,
+        std::string objectGroups,
+        std::string planPath,
+        std::string triggersPath,
+        std::string groupsPath,
+        std::string startArg
+    ) {
         std::lock_guard<std::mutex> guard(m_mutex);
         if (m_status.load(std::memory_order_acquire) != Status::Idle) return false;
         if (m_worker.joinable()) m_worker.join();
@@ -59,17 +68,35 @@ public:
         // Clearing it inside the worker races with an immediate cancelAndReset().
         dpcore::cancel(false);
         m_worker = std::thread([this, csv = std::move(csv),
+                                triggerCsv = std::move(triggerCsv),
+                                objectGroups = std::move(objectGroups),
                                 planPath = std::move(planPath),
+                                triggersPath = std::move(triggersPath),
+                                groupsPath = std::move(groupsPath),
                                 startArg = std::move(startArg)]() mutable {
             try {
                 // Cancellation is owned by start()/cancelAndReset(); do not
                 // clear it here, or an immediate disable could be lost.
                 std::remove(planPath.c_str());
+                {
+                    std::ofstream triggerFile(triggersPath, std::ios::out | std::ios::trunc);
+                    std::ofstream groupsFile(groupsPath, std::ios::out | std::ios::trunc);
+                    if (!triggerFile || !groupsFile)
+                        throw std::runtime_error("Could not create GDsolver trigger/group metadata files");
+                    triggerFile << triggerCsv;
+                    groupsFile << objectGroups;
+                    triggerFile.close();
+                    groupsFile.close();
+                    if (!triggerFile || !groupsFile)
+                        throw std::runtime_error("Could not write GDsolver trigger/group metadata files");
+                }
                 // Keep the search to one worker and below normal Windows
                 // scheduling priority: it must not starve Geometry Dash's
                 // render/audio threads while the route is being found.
                 const std::vector<std::string> args{
                     "--out", planPath,
+                    "--triggers", triggersPath,
+                    "--objgroups", groupsPath,
                     "--start", startArg,
                     // Match the current original GDsolver mod's measured base profile:
                     // 8 workers, a bounded 2,000-state frontier, and its 125-state

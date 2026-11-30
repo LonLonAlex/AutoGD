@@ -3,6 +3,7 @@
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
+#include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -22,7 +23,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.19-test";
+constexpr char const* kVersion = "0.9.20-test";
 
 GDsolverRoute g_route;
 
@@ -297,13 +298,14 @@ bool isEnterEffectTriggerId(int id) {
     }
 }
 
-// Legacy and current color triggers only alter visual channels. They do not
-// change player physics or collision geometry, so the route planner can ignore
-// these rows safely. Other unknown modifiers are still rejected below.
-bool isColorOnlyTriggerId(int id) {
+// These triggers alter only appearance, never collision geometry or player
+// physics. This list matches GDsolver's visualOnly/actLookOnlyId tables.
+bool isVisualOnlyTriggerId(int id) {
     switch (id) {
         case 29:   // Legacy BG color
         case 30:   // Legacy Ground color
+        case 32:   // Enable Ghost Trail
+        case 33:   // Disable Ghost Trail
         case 104:  // Legacy Line color
         case 105:  // Legacy Object color
         case 221:  // Legacy Color-1
@@ -314,13 +316,21 @@ bool isColorOnlyTriggerId(int id) {
         case 899:  // Current Color Trigger
         case 900:  // Legacy Ground-2 color
         case 915:  // Legacy Line color
+        case 1006: // Pulse visual effect
+        case 1007: // Alpha Trigger
             return true;
         default:
             return false;
     }
 }
 
-bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& reason) {
+bool buildStaticCubeLevelCsv(
+    CCArray* objects,
+    std::string& csv,
+    std::string& triggerCsv,
+    std::string& objectGroups,
+    std::string& reason
+) {
     if (!objects) {
         reason = "Level object list is unavailable";
         return false;
@@ -330,11 +340,19 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
     GameObject* antiCheatSpike = activeLayer ? activeLayer->m_anticheatSpike : nullptr;
 
     std::ostringstream out;
+    std::ostringstream triggers;
+    std::ostringstream groups;
     out << std::setprecision(9);
+    triggers << std::setprecision(9);
+    groups << "uid,groups\n";
     out << "id,type,cx,cy,w,h,groups,uid,radius,rot,sy0,sy1,shz,sdir,sup,w0,h0\n";
+    triggers
+        << "uid,id,cx,cy,w,h,target,center,touch,spawn,dur,ox,oy,ease,erate,lockx,locky,"
+           "grav,gravmod,deg,ord,chan,sord,sordd,t360,lockrot\n";
 
     std::size_t written = 0;
-    std::size_t ignoredLegacyBackgroundTriggers = 0;
+    std::size_t groupedObjects = 0;
+    std::size_t moveTriggers = 0;
     std::size_t ignoredSmallToBigEnterEffects = 0;
     std::size_t ignoredOtherEnterEffects = 0;
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
@@ -342,6 +360,90 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
 
         const int type = static_cast<int>(object->m_objectType);
         const int objectId = object->m_objectID;
+
+        // GDsolver reads group membership from objgroups.txt, not from the
+        // geometry CSV's legacy "groups" column. Keep every membership (up to
+        // the engine's ten-group limit) so Move (901) can place its targets.
+        if (object->m_groupCount > 0 && object->m_groups) {
+            groups << object->m_uniqueID;
+            const int count = std::min(static_cast<int>(object->m_groupCount), 10);
+            for (int i = 0; i < count; ++i)
+                groups << " " << static_cast<int>((*object->m_groups)[i]);
+            groups << "\n";
+            ++groupedObjects;
+        }
+
+        // Export ordinary Move triggers to GDsolver's native trigger model.
+        // Move-To, camera-locked and Spawn-triggered Moves need extra semantics
+        // or metadata not included in this adapter, so reject them explicitly
+        // rather than silently treating their targets as stationary.
+        if (type == 20 && objectId == 901) {
+            auto* move = geode::cast::typeinfo_cast<EffectGameObject*>(object);
+            if (!move) {
+                reason = "Move Trigger ID 901 has no EffectGameObject data";
+                return false;
+            }
+            if (move->m_targetGroupID <= 0) continue;
+            if (move->m_isSpawnTriggered) {
+                reason = fmt::format(
+                    "Spawn-triggered Move ID 901 (uid {}) is not supported yet",
+                    object->m_uniqueID
+                );
+                return false;
+            }
+            if (move->m_useMoveTarget) {
+                reason = fmt::format(
+                    "Move-To ID 901 (uid {}) needs target-position metadata",
+                    object->m_uniqueID
+                );
+                return false;
+            }
+            if (move->m_lockToCameraX || move->m_lockToCameraY) {
+                reason = fmt::format(
+                    "Camera-locked Move ID 901 (uid {}) is not supported yet",
+                    object->m_uniqueID
+                );
+                return false;
+            }
+            if (std::fabs(move->m_moveModX - 1.0f) > 0.0001f ||
+                std::fabs(move->m_moveModY - 1.0f) > 0.0001f) {
+                reason = fmt::format(
+                    "Move ID 901 (uid {}) has custom player/camera step multipliers",
+                    object->m_uniqueID
+                );
+                return false;
+            }
+            const auto triggerRect = object->getObjectRect();
+            triggers
+                << object->m_uniqueID << ','
+                << objectId << ','
+                << (triggerRect.origin.x + triggerRect.size.width * 0.5f) << ','
+                << (triggerRect.origin.y + triggerRect.size.height * 0.5f) << ','
+                << triggerRect.size.width << ','
+                << triggerRect.size.height << ','
+                << move->m_targetGroupID << ','
+                << move->m_centerGroupID << ','
+                << (move->m_isTouchTriggered ? 1 : 0) << ','
+                << (move->m_isSpawnTriggered ? 1 : 0) << ','
+                << move->m_duration << ','
+                << move->m_moveOffset.x << ','
+                << move->m_moveOffset.y << ','
+                << static_cast<int>(move->m_easingType) << ','
+                << move->m_easingRate << ','
+                << (move->m_lockToPlayerX ? 1 : 0) << ','
+                << (move->m_lockToPlayerY ? 1 : 0) << ','
+                << move->m_gravityValue << ','
+                << move->m_gravityMod << ','
+                << move->m_rotationDegrees << ','
+                << move->m_ordValue << ','
+                << move->m_channelValue << ','
+                << move->m_spawnOrder << ','
+                << (move->m_spawnOrdered ? 1 : 0) << ','
+                << move->m_times360 << ','
+                << (move->m_lockObjectRotation ? 1 : 0) << '\n';
+            ++moveTriggers;
+            continue;
+        }
 
         // Explicitly ignore ID 27: GD names it SmallToBigEnterEffect. It
         // selects a visual enter/exit transition and has no collision/physics
@@ -361,7 +463,7 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
         // Color-only triggers and harmless decorative objects do not affect
         // route reachability.
         if (type == 7 || type == 22 || type == 31 ||
-            (type == 20 && isColorOnlyTriggerId(objectId))) {
+            (type == 20 && isVisualOnlyTriggerId(objectId))) {
             continue;
         }
 
@@ -389,6 +491,11 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
                     "AutoGD {}: Unsupported trigger/modifier ID {} (object type {})",
                     kVersion, objectId, type
                 );
+            } else if (type == 14 && (objectId == 45 || objectId == 46)) {
+                reason = fmt::format(
+                    "Mirror portal ID {} (object type 14) is not modelled by the pinned GDsolver core",
+                    objectId
+                );
             } else if (type == 28 || type == 46) {
                 reason = fmt::format(
                     "Teleport object ID {} needs extra destination data",
@@ -405,14 +512,6 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
                     type, objectId
                 );
             }
-            return false;
-        }
-
-        if (object->m_groupCount > 0) {
-            reason = fmt::format(
-                "Grouped/moving object type {} (ID {}) is not supported",
-                type, objectId
-            );
             return false;
         }
 
@@ -460,11 +559,10 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
         ++written;
     }
 
-    if (ignoredLegacyBackgroundTriggers > 0) {
+    if (moveTriggers > 0 || groupedObjects > 0) {
         log::info(
-            "AutoGD {}: skipped {} legacy BG color trigger(s) (type 20, ID 29)",
-            kVersion,
-            ignoredLegacyBackgroundTriggers
+            "AutoGD {}: exported {} ordinary Move trigger(s) and {} grouped object(s)",
+            kVersion, moveTriggers, groupedObjects
         );
     }
     if (ignoredSmallToBigEnterEffects > 0) {
@@ -488,6 +586,8 @@ bool buildStaticCubeLevelCsv(CCArray* objects, std::string& csv, std::string& re
     }
 
     csv = out.str();
+    triggerCsv = triggers.str();
+    objectGroups = groups.str();
     const auto stats = dpcore::statsFromCsv(csv);
     if (!stats.ok || !stats.unsupported.empty()) {
         reason = stats.unsupported.empty()
@@ -618,7 +718,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.19 TEST | Official-level diagnostics",
+            "AutoGD 0.9.20 TEST | Official-level diagnostics",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -899,8 +999,11 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             }
 
             std::string csv;
+            std::string triggerCsv;
+            std::string objectGroups;
             std::string reason;
-            if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, reason)) {
+            if (!autogd::buildStaticCubeLevelCsv(
+                    m_objects, csv, triggerCsv, objectGroups, reason)) {
                 fields->failureReason = reason;
                 autogd::g_lastFailureReason = reason;
                 fields->failureReported = true;
@@ -915,6 +1018,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 "0,-1.29825,105,0,0,1,0,0,0,0,0,0,0,0,0.9";
             const auto outputPath = (Mod::get()->getPersistentDir() /
                 "autogd-route-plan.txt").string();
+            const auto triggersPath = (Mod::get()->getPersistentDir() /
+                "autogd-triggers.txt").string();
+            const auto groupsPath = (Mod::get()->getPersistentDir() /
+                "autogd-objgroups.txt").string();
 
             this->showLoadingScreen(
                 "SEARCHING FOR A COMPLETE ROUTE",
@@ -929,7 +1036,9 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                           : "single-level run",
                       m_objects->count());
 
-            if (!autogd::g_route.start(csv, outputPath, startArg)) {
+            if (!autogd::g_route.start(
+                    csv, triggerCsv, objectGroups,
+                    outputPath, triggersPath, groupsPath, startArg)) {
                 autogd::releaseSearchFreeze(this);
                 fields->failureReason = fmt::format(
                     "Could not start route search (solver status {})",
@@ -1218,7 +1327,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.19-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.20-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
