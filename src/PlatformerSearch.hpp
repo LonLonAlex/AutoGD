@@ -30,6 +30,10 @@ struct PlatformerRect {
     double bottom = 0.0;
     double top = 0.0;
     bool passable = false;
+    bool slope = false;
+    bool slopeFloorTop = true;
+    double slopeYLeft = 0.0;
+    double slopeYRight = 0.0;
 };
 
 struct PlatformerWorldData {
@@ -329,6 +333,20 @@ private:
         return overlaps(s.x, s.y, world.halfWidth, world.halfHeight, world.goal);
     }
 
+    static double slopeHeightAt(const PlatformerRect& r, double x) {
+        const double width = r.right - r.left;
+        if (width <= 0.001) return r.slopeYLeft;
+        const double t = std::clamp((x - r.left) / width, 0.0, 1.0);
+        return r.slopeYLeft + (r.slopeYRight - r.slopeYLeft) * t;
+    }
+
+    enum class StepFailure : uint8_t {
+        None,
+        Collision,
+        Hazard,
+        Bounds
+    };
+
     static bool intersectsHazard(const State& s,
                                  const PlatformerWorldData& world,
                                  const CellGrid& grid,
@@ -344,11 +362,11 @@ private:
         return false;
     }
 
-    static bool step(State& s, int nextButtons,
-                     const PlatformerWorldData& world,
-                     const CellGrid& solidGrid,
-                     const CellGrid& hazardGrid,
-                     std::vector<int>& candidates) {
+    static StepFailure step(State& s, int nextButtons,
+                            const PlatformerWorldData& world,
+                            const CellGrid& solidGrid,
+                            const CellGrid& hazardGrid,
+                            std::vector<int>& candidates) {
         const int direction = (nextButtons & 2) ? -1 : ((nextButtons & 4) ? 1 : 0);
         const bool jumpPressed = (nextButtons & 1) && !(s.buttons & 1);
 
@@ -395,7 +413,8 @@ private:
             if (index < 0 || static_cast<std::size_t>(index) >= world.solids.size())
                 continue;
             const auto& r = world.solids[static_cast<std::size_t>(index)];
-            if (r.passable || !overlaps(nextX, oldY, world.halfWidth, world.halfHeight, r))
+            if (r.slope || r.passable ||
+                !overlaps(nextX, oldY, world.halfWidth, world.halfHeight, r))
                 continue;
             if (s.vx > 0.0)
                 nextX = std::min(nextX, r.left - world.halfWidth);
@@ -416,6 +435,29 @@ private:
             if (index < 0 || static_cast<std::size_t>(index) >= world.solids.size())
                 continue;
             const auto& r = world.solids[static_cast<std::size_t>(index)];
+
+            if (r.slope) {
+                if (s.x + world.halfWidth <= r.left ||
+                    s.x - world.halfWidth >= r.right)
+                    continue;
+
+                const double surfaceBefore = slopeHeightAt(r, oldX);
+                const double surfaceAfter = slopeHeightAt(r, s.x);
+                if (r.slopeFloorTop && s.vy <= 0.0 &&
+                    oldY - world.halfHeight >= surfaceBefore - 2.0 &&
+                    nextY - world.halfHeight <= surfaceAfter + 2.0) {
+                    nextY = std::max(nextY, surfaceAfter + world.halfHeight);
+                    s.vy = 0.0;
+                    s.grounded = true;
+                } else if (!r.slopeFloorTop && s.vy > 0.0 &&
+                           oldY + world.halfHeight <= surfaceBefore + 2.0 &&
+                           nextY + world.halfHeight >= surfaceAfter - 2.0) {
+                    nextY = std::min(nextY, surfaceAfter - world.halfHeight);
+                    s.vy = 0.0;
+                }
+                continue;
+            }
+
             if (!overlaps(s.x, nextY, world.halfWidth, world.halfHeight, r))
                 continue;
 
@@ -430,17 +472,17 @@ private:
             } else if (!r.passable) {
                 // Starting overlapped with a block is not considered a safe
                 // route state; discard this branch rather than clipping through.
-                return false;
+                return StepFailure::Collision;
             }
         }
         s.y = nextY;
         s.buttons = nextButtons & 7;
 
         if (s.y < world.minY || s.y > world.maxY)
-            return false;
+            return StepFailure::Bounds;
         if (intersectsHazard(s, world, hazardGrid, candidates))
-            return false;
-        return true;
+            return StepFailure::Hazard;
+        return StepFailure::None;
     }
 
     static double heuristic(const State& s, const PlatformerWorldData& world) {
@@ -494,7 +536,12 @@ private:
 
             int goalIndex = -1;
             std::size_t expanded = 0;
+            std::size_t collisionRejected = 0;
+            std::size_t hazardRejected = 0;
+            std::size_t boundsRejected = 0;
             double farthestX = start.x;
+            double farthestY = start.y;
+            double bestGoalDistance = std::numeric_limits<double>::infinity();
             constexpr int actionMasks[] = {0, 2, 4, 1, 3, 5};
 
             while (!open.empty() && expanded < world.maxExpanded &&
@@ -511,6 +558,11 @@ private:
 
                 ++expanded;
                 farthestX = std::max(farthestX, current.x);
+                farthestY = std::max(farthestY, current.y);
+                const double gx = (world.goal.left + world.goal.right) * 0.5;
+                const double gy = (world.goal.bottom + world.goal.top) * 0.5;
+                bestGoalDistance = std::min(bestGoalDistance,
+                    std::hypot(gx - current.x, gy - current.y));
                 if (overlapsGoal(current, world)) {
                     goalIndex = entry.node;
                     break;
@@ -520,8 +572,14 @@ private:
 
                 for (int action : actionMasks) {
                     State next = current;
-                    if (!step(next, action, world, solidGrid, hazardGrid, candidates))
+                    const auto failure = step(next, action, world,
+                        solidGrid, hazardGrid, candidates);
+                    if (failure != StepFailure::None) {
+                        if (failure == StepFailure::Collision) ++collisionRejected;
+                        else if (failure == StepFailure::Hazard) ++hazardRejected;
+                        else if (failure == StepFailure::Bounds) ++boundsRejected;
                         continue;
+                    }
                     next.parent = entry.node;
                     next.tick = current.tick + 1;
 
@@ -557,8 +615,17 @@ private:
 
             if (goalIndex < 0) {
                 m_error = fmt::format(
-                    "Platformer search found no route (expanded {} states, frontier {}, max ticks {})",
-                    expanded, open.size(), world.maxTicks
+                    "Platformer search found no route (expanded {} states, frontier {}, "
+                    "max ticks {}; start=({:.0f},{:.0f}), goal=({:.0f},{:.0f}), "
+                    "farthest=({:.0f},{:.0f}), nearest goal distance={:.0f}; "
+                    "solids={}, hazards={}, rejected collision/hazard/bounds={}/{}/{})",
+                    expanded, open.size(), world.maxTicks,
+                    world.startX, world.startY,
+                    (world.goal.left + world.goal.right) * 0.5,
+                    (world.goal.bottom + world.goal.top) * 0.5,
+                    farthestX, farthestY, bestGoalDistance,
+                    world.solids.size(), world.hazards.size(),
+                    collisionRejected, hazardRejected, boundsRejected
                 );
                 setFinished(Status::Failed);
                 return;
