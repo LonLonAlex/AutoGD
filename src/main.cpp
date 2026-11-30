@@ -775,7 +775,6 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         fields->waitingDiagnosticLogged = false;
 
         if (!autogd::autoPlayEnabled()) {
-            fields->nativeOverlayPending = false;
             autogd::g_nativeOverlayPending = false;
             if (autogd::g_batchScan.active) {
                 autogd::writeBatchRow("ABORTED", "Autopilot was disabled during scan");
