@@ -552,7 +552,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.23 TEST | Long-level search",
+            "AutoGD 0.9.24 TEST | Long-level search",
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -1191,6 +1191,8 @@ private:
     }
 
     void stopAutomation(Fields* fields) {
+        if (p1::g_started && !p1::g_sessionOver && p1::g_cfg.dpSolve)
+            p1::endSession("autoplay_disabled");
         autogd::releaseSearchFreeze(this);
         this->hideLoadingScreen();
         autogd::g_replayActive = false;
@@ -1225,7 +1227,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.23-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AutoGD 0.9.24-test: ON", "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -1410,6 +1412,12 @@ private:
             state = "SWITCHING";
         else if (!m_player1) state = "WAIT_PLAYER";
         else if (!m_objects) state = "WAIT_OBJECTS";
+        else if (!autogd::g_batchScan.active && p1::g_started &&
+                 p1::g_cfg.dpSolve && !p1::g_sessionOver) {
+            if (p1::dpsolve::g_dpShowSolution) state = "PLAYING";
+            else if (p1::dpsolve::jobInFlight()) state = "SEARCHING";
+            else state = "VERIFYING";
+        }
         else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
             state = "SEARCHING";
         else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
