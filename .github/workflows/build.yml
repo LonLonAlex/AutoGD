@@ -25,8 +25,9 @@ jobs:
         with:
           sdk: given
           target: Win64
-          # Pin the bindings after the LevelSettingsLayer::create signature fix.
-          bindings-ref: 112a1e65cabd5c86e3168ed38763dc506764d196
+          # Include the upstream LevelSettingsLayer constructor implementation
+          # required by the 2.2091 inline create() binding.
+          bindings-ref: 1e9c18cfbcb9e8bcaca9d1284470f4877ed2ece3
           build-config: Release
           # Avoid the Windows sccache bootstrap returning an invalid 431-byte archive.
           ccache-variant: ""
