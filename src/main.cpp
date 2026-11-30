@@ -811,7 +811,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                     fields->lastLoadingSecond = -1;
                     this->showLoadingScreen(
                         "SEARCHING FOR A COMPLETE ROUTE",
-                        "GDsolver is searching, validating and repairing the route"
+                        "THE LEVEL WILL START WHEN A ROUTE IS READY"
                     );
                 }
                 this->updateNativeLoadingTimer();
