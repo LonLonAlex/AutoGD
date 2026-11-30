@@ -491,10 +491,11 @@ bool buildStaticCubeLevelCsv(
                     "AutoGD {}: Unsupported trigger/modifier ID {} (object type {})",
                     kVersion, objectId, type
                 );
-            } else if (type == 14 && (objectId == 45 || objectId == 46)) {
+            } else if ((type == 14 || type == 15) &&
+                       (objectId == 45 || objectId == 46)) {
                 reason = fmt::format(
-                    "Mirror portal ID {} (object type 14) is not modelled by the pinned GDsolver core",
-                    objectId
+                    "Mirror portal ID {} (object type {}) is not modelled by the pinned GDsolver core",
+                    objectId, type
                 );
             } else if (type == 28 || type == 46) {
                 reason = fmt::format(
