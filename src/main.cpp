@@ -27,6 +27,7 @@
 // Original GDsolver in-game search and repair runtime; AutoGD keeps its own UI.
 #include "mod/fxcensus.hpp"
 #include "mod/repair.hpp"
+#include "mod/level_slice.hpp" // Core level-slice runtime; this is not GDsolver UI.
 
 #include <algorithm>
 #include <cmath>
