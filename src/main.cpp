@@ -1088,7 +1088,7 @@ private:
             autogd::g_replayButtonHeld2 = false;
         }
 
-        log::info("AutoGD official scan: queued update-loop advance for {},
+        log::info("AutoGD official scan: queued update-loop advance for {}",
                   autogd::currentBatchLevelLabel());
     }
 
