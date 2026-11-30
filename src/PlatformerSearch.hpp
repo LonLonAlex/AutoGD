@@ -627,14 +627,16 @@ private:
             if (goalIndex < 0) {
                 m_error = fmt::format(
                     "Platformer search found no route (expanded {} states, frontier {}, "
-                    "max ticks {}; start=({:.0f},{:.0f}), goal=({:.0f},{:.0f}), "
-                    "farthest=({:.0f},{:.0f}), nearest goal distance={:.0f}; "
-                    "solids={}, hazards={}, rejected collision/hazard/bounds={}/{}/{})",
+                    "max ticks {}; start=({:.0f},{:.0f}) v=({:.2f},{:.2f}) grounded={}, "
+                    "goal=({:.0f},{:.0f}), farthest=({:.0f},{:.0f}), nearest goal distance={:.0f}; "
+                    "speed={:.2f}, gravity={:.2f}, jump={:.2f}, solids={}, hazards={}, "
+                    "rejected collision/hazard/bounds={}/{}/{})",
                     expanded, open.size(), world.maxTicks,
-                    world.startX, world.startY,
+                    world.startX, world.startY, world.startVX, world.startVY, world.grounded,
                     (world.goal.left + world.goal.right) * 0.5,
                     (world.goal.bottom + world.goal.top) * 0.5,
                     farthestX, farthestY, bestGoalDistance,
+                    world.maxRunSpeed, world.gravity, world.jumpVelocity,
                     world.solids.size(), world.hazards.size(),
                     collisionRejected, hazardRejected, boundsRejected
                 );
