@@ -23,6 +23,7 @@
 
 #include "GDsolverRoute.hpp"
 #include "GDsolverExport.hpp"
+#include "PlatformerSearch.hpp"
 
 // Original GDsolver in-game search and repair runtime; AutoGD keeps its own UI.
 #include "mod/fxcensus.hpp"
@@ -45,11 +46,50 @@ namespace autogd {
 constexpr char const* kVersion = "0.9.24-test";
 
 GDsolverRoute g_route;
+PlatformerRoute g_platformerRoute;
+bool g_usePlatformerRoute = false;
+
+GDsolverRoute::Status activeRouteStatus() {
+    return g_usePlatformerRoute ? g_platformerRoute.status() : g_route.status();
+}
+
+const std::vector<DPInputEdge>& activeRouteEdges() {
+    return g_usePlatformerRoute ? g_platformerRoute.edges() : g_route.edges();
+}
+
+const std::string& activeRouteError() {
+    return g_usePlatformerRoute ? g_platformerRoute.error() : g_route.error();
+}
+
+void joinActiveRouteIfFinished() {
+    if (g_usePlatformerRoute) g_platformerRoute.joinIfFinished();
+    else g_route.joinIfFinished();
+}
+
+void cancelActiveRouteAndReset() {
+    if (g_usePlatformerRoute) g_platformerRoute.cancelAndReset();
+    else g_route.cancelAndReset();
+}
+
+bool checkActiveRouteWatchdog(std::chrono::seconds noProgress,
+                              std::chrono::seconds startup) {
+    return g_usePlatformerRoute
+        ? g_platformerRoute.checkWatchdog(noProgress, startup)
+        : g_route.checkWatchdog(noProgress, startup);
+}
+
+bool activeRouteWatchdogTriggered() {
+    return g_usePlatformerRoute
+        ? g_platformerRoute.watchdogTriggered()
+        : g_route.watchdogTriggered();
+}
 
 bool g_replayActive = false;
 bool g_replayInjecting = false;
 bool g_replayButtonHeld = false;
 bool g_replayButtonHeld2 = false;
+bool g_replayLeftHeld = false;
+bool g_replayRightHeld = false;
 std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
 std::string g_lastFailureReason;
@@ -119,6 +159,21 @@ bool g_searchFreezeOriginalGameStarted = false;
 // Keep AutoGD's search screen pending from scene creation until GDsolver starts.
 bool g_nativeOverlayPending = false;
 PlayLayer* g_searchFreezeLayer = nullptr;
+
+void releaseReplayButtons(GJBaseGameLayer* layer) {
+    g_replayActive = false;
+    if (!layer) return;
+    g_replayInjecting = true;
+    for (int button = 1; button <= 3; ++button) {
+        layer->handleButton(false, button, true);
+        layer->handleButton(false, button, false);
+    }
+    g_replayInjecting = false;
+    g_replayButtonHeld = false;
+    g_replayButtonHeld2 = false;
+    g_replayLeftHeld = false;
+    g_replayRightHeld = false;
+}
 
 void releaseSearchFreeze(PlayLayer* layer, bool clearRequest = true) {
     if (layer && g_searchFreezeActive && g_searchFreezeLayer == layer) {
@@ -298,7 +353,23 @@ bool showStatusEnabled() {
 // native repair/search loop directly without adding GDsolver's menu or HUD.
 void armNativeGDsolverSolve(GJGameLevel* level) {
     g_nativeOverlayPending = false;
+    g_usePlatformerRoute = false;
     if (!level || !autoPlayEnabled() || g_batchScan.active) return;
+
+    // "kA22" is the level-header platformer flag. Decide before PlayLayer::init:
+    // GDsolver's classic search must not be armed for a level it explicitly refuses.
+    const auto rawLevel = rawLevelStringForSolver(level);
+    const int platformerFlag = readLevelHeaderIntForSolver(rawLevel, "kA22", 0);
+    if (platformerFlag == 1) {
+        g_usePlatformerRoute = true;
+        g_nativeOverlayPending = false;
+        g_searchFreezeRequested = false;
+        p1::g_uiArmedLevel = nullptr;
+        p1::g_uiMode = 0;
+        log::info("AutoGD: platformer detected from kA22; selecting independent 2D route search");
+        return;
+    }
+
     g_nativeOverlayPending = true;
     p1::g_uiMode = p1::UI_MODE_SOLVE;
     p1::g_uiCoins = false;
@@ -317,6 +388,110 @@ bool nativeGDsolverSessionActive() {
 bool isHazard(GameObjectType type) {
     return type == GameObjectType::Hazard ||
         type == GameObjectType::AnimatedHazard;
+}
+
+bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
+                          std::string& reason) {
+    if (!layer || !layer->m_player1 || !layer->m_objects) {
+        reason = "Platformer world is not ready (player/object list missing)";
+        return false;
+    }
+    if (!layer->m_isPlatformer) {
+        reason = "Platformer flag kA22 was set, but the live PlayLayer is not platformer";
+        return false;
+    }
+
+    auto* player = layer->m_player1;
+    const auto playerRect = player->getObjectRect();
+    world.startX = player->getPositionX();
+    world.startY = player->getPositionY();
+    world.startVX = player->m_platformerXVelocity;
+    world.startVY = player->m_yVelocity;
+    world.halfWidth = std::max(5.0, static_cast<double>(playerRect.size.width) * 0.5);
+    world.halfHeight = std::max(5.0, static_cast<double>(playerRect.size.height) * 0.5);
+    world.grounded = player->m_isOnGround || player->m_isOnSlope;
+
+    const double speedScale = std::max(0.65, static_cast<double>(player->m_playerSpeed));
+    world.maxRunSpeed = std::clamp(4.8 * speedScale, 3.2, 7.2);
+    world.minY = std::min(-160.0, world.startY - 500.0);
+    world.maxY = std::max(1800.0, world.startY + 1600.0);
+
+    auto* anticheat = layer->m_anticheatSpike;
+    for (auto* object : geode::cocos::CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!object || object == anticheat) continue;
+        const auto rect = object->getObjectRect();
+        if (rect.size.width <= 1.0f || rect.size.height <= 1.0f) continue;
+
+        PlatformerRect box{
+            static_cast<double>(rect.getMinX()),
+            static_cast<double>(rect.getMaxX()),
+            static_cast<double>(rect.getMinY()),
+            static_cast<double>(rect.getMaxY()),
+            object->m_isPassable
+        };
+
+        if (isHazard(object->m_objectType)) {
+            world.hazards.push_back(box);
+            world.maxY = std::max(world.maxY, box.top + 300.0);
+        } else if (object->m_isSolid) {
+            world.solids.push_back(box);
+            world.maxY = std::max(world.maxY, box.top + 300.0);
+            world.minY = std::min(world.minY, box.bottom - 300.0);
+        }
+    }
+
+    auto* endPortal = layer->m_endPortal;
+    if (!endPortal) {
+        reason = "Platformer end portal is not available in the loaded level";
+        return false;
+    }
+    const auto goalRect = endPortal->getObjectRect();
+    if (goalRect.size.width > 1.0f && goalRect.size.height > 1.0f) {
+        world.goal = {
+            static_cast<double>(goalRect.getMinX()),
+            static_cast<double>(goalRect.getMaxX()),
+            static_cast<double>(goalRect.getMinY()),
+            static_cast<double>(goalRect.getMaxY()),
+            true
+        };
+    } else {
+        const auto goalPos = endPortal->getPosition();
+        world.goal = {
+            static_cast<double>(goalPos.x - 24.0f),
+            static_cast<double>(goalPos.x + 24.0f),
+            static_cast<double>(goalPos.y - 24.0f),
+            static_cast<double>(goalPos.y + 24.0f),
+            true
+        };
+    }
+
+    const double goalDistance = std::hypot(
+        (world.goal.left + world.goal.right) * 0.5 - world.startX,
+        (world.goal.bottom + world.goal.top) * 0.5 - world.startY
+    );
+    world.maxTicks = static_cast<int>(std::clamp(
+        1600.0 + goalDistance * 2.8, 3500.0, 10000.0
+    ));
+
+    if (world.solids.empty()) {
+        reason = "Platformer map contains no static solid geometry";
+        return false;
+    }
+    if (world.goal.right <= world.goal.left || world.goal.top <= world.goal.bottom) {
+        reason = "Platformer end-portal hitbox is invalid";
+        return false;
+    }
+
+    log::info(
+        "AutoGD platformer map: {} solids, {} hazards, start=({:.1f},{:.1f}) "
+        "v=({:.2f},{:.2f}), goal=({:.1f},{:.1f}), maxTicks={}",
+        world.solids.size(), world.hazards.size(),
+        world.startX, world.startY, world.startVX, world.startVY,
+        (world.goal.left + world.goal.right) * 0.5,
+        (world.goal.bottom + world.goal.top) * 0.5,
+        world.maxTicks
+    );
+    return true;
 }
 
 // Export the static gameplay objects understood by the route planner.
