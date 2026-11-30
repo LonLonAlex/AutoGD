@@ -141,7 +141,7 @@ public:
 
                 // Keep the search below normal Windows scheduling priority so
                 // it does not starve Geometry Dash's render/audio threads.
-                const std::vector<std::string> args{
+                std::vector<std::string> args{
                     "--out", planPath,
                     "--triggers", triggersPath,
                     "--objgroups", groupsPath,
