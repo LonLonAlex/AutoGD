@@ -802,7 +802,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // Keep the legacy one-shot adapter only for AutoGD's diagnostic batch scan.
         if (!autogd::g_batchScan.active) {
             if (autogd::nativeGDsolverSessionActive()) {
-                if (p1::dpsolve::g_dpShowSolution) {
+                if (p1::g_dpShowSolution) {
                     this->hideLoadingScreen();
                     return;
                 }
@@ -1414,7 +1414,7 @@ private:
         else if (!m_objects) state = "WAIT_OBJECTS";
         else if (!autogd::g_batchScan.active && p1::g_started &&
                  p1::g_cfg.dpSolve && !p1::g_sessionOver) {
-            if (p1::dpsolve::g_dpShowSolution) state = "PLAYING";
+            if (p1::g_dpShowSolution) state = "PLAYING";
             else if (p1::dpsolve::jobInFlight()) state = "SEARCHING";
             else state = "VERIFYING";
         }
