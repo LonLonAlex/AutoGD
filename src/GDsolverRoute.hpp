@@ -35,6 +35,9 @@ struct DPInputEdge {
     long long tick = 0;
     bool down = false;
     bool player2 = false;
+    // Geometry Dash platformer buttons: 1 = jump, 2 = left, 3 = right.
+    // Classic GDsolver routes leave this at the default jump button (1).
+    int button = 1;
 };
 
 // The native core's Trigger Shadow reads a family of sidecar files from one
