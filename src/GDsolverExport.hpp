@@ -227,7 +227,7 @@ inline void writeObjRectsTo(Out& rf, GJBaseGameLayer* l) {
     // (two custom levels).
     PlayLayer* const pl = typeinfo_cast<PlayLayer*>(l);
     GameObject* const anticheat = pl ? pl->m_anticheatSpike : nullptr;
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+    for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
         if (!obj || obj == anticheat) continue;
         auto r = obj->getObjectRect();
         double sy0 = 0.0, sy1 = 0.0;
@@ -290,7 +290,7 @@ inline void writeObjRectsTo(Out& rf, GJBaseGameLayer* l) {
                     tpey = ep.y;
                 }
                 if (n != 1)
-                    log::info("solver: teleport uid {} target group {} has {} "
+                    geode::log::info("solver: teleport uid {} target group {} has {} "
                               "members (random exit - NOT deterministic)",
                               obj->m_uniqueID, tp->m_targetGroupID, n);
             }
@@ -496,7 +496,7 @@ inline void writeStopDump(GJBaseGameLayer* l, GDsolverFiles& files) {
     std::ostringstream af;
     af << "uid,id,effectid,useeffectid\n";
     bool logged = false;
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+    for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
         if (!obj) continue;
         auto* e = geode::cast::typeinfo_cast<EffectGameObject*>(obj);
         if (!e) continue;
@@ -512,7 +512,7 @@ inline void writeStopDump(GJBaseGameLayer* l, GDsolverFiles& files) {
                 const char* after = reinterpret_cast<const char*>(&tc->m_triggerControlFrame) + sizeof(std::string);
                 mode = *reinterpret_cast<const int*>(after);
                 if (!logged) {
-                    log::info("stopdump: m_triggerControlFrame=+{:#x} mode read at +{:#x}", (size_t)(reinterpret_cast<const char*>(&tc->m_triggerControlFrame) - base), (size_t)(after - base));
+                    geode::log::info("stopdump: m_triggerControlFrame=+{:#x} mode read at +{:#x}", (size_t)(reinterpret_cast<const char*>(&tc->m_triggerControlFrame) - base), (size_t)(after - base));
                     logged = true;
                 }
             }
@@ -544,7 +544,7 @@ inline void writeTrigExt(GJBaseGameLayer* l, GDsolverFiles& files) {
     long long n = 0, nE = 0;
     std::ostringstream af;   // areaedit.txt, opened by the first Edit Area trigger
     bool areaEditStarted = false;
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+    for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
         if (!obj) continue;
         auto* e = geode::cast::typeinfo_cast<EffectGameObject*>(obj);
         if (e) ++nE;
@@ -618,7 +618,7 @@ inline void writeTrigExt(GJBaseGameLayer* l, GDsolverFiles& files) {
             af << "\n";
         }
     }
-    log::info("trigext: {} trigger objects of {} effect objects", n, nE);
+    geode::log::info("trigext: {} trigger objects of {} effect objects", n, nE);
     files.triggerExtensions = tf.str();
     files.areaEdit = af.str();
 #endif
@@ -638,7 +638,7 @@ inline void writeAreaTargets(GJBaseGameLayer* l, GDsolverFiles& files) {
     {
         std::ostringstream tf;
         tf << "# T trig index | A i uids | D i parent:kids ...\n";
-        for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+        for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
             if (!obj || obj->m_objectID < 3006 || obj->m_objectID > 3010) continue;
             // the trigger's key into the layer's (key -> index, count) map: GJBaseGameLayer's FUN_140330110 builds it as ((+0x739) + ((+0x738) + 10) * 10) * 1000000 + target group (+0x5c8)
             char* ob = reinterpret_cast<char*>(obj);
@@ -654,7 +654,7 @@ inline void writeAreaTargets(GJBaseGameLayer* l, GDsolverFiles& files) {
         }
         {   // the three bytes of an object that processAreaMoveGroupAction / moveAreaObject read: +0x2c8 (an x displacement is dropped), +0x520 (a child is not moved), +0x305 (the section range is skipped)
             std::string lx = "X", lk = "K", lp = "P";
-            for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+            for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
                 if (!obj) continue;
                 const char* ob = reinterpret_cast<const char*>(obj);
                 if (ob[0x2c8]) lx += " " + std::to_string(obj->m_uniqueID);
@@ -703,14 +703,14 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
                               const std::string& levelString) {
     const int reverseSync = readLevelHeaderIntForSolver(levelString, "kA42", -1);
     int endTriggers = 0;
-    for (auto* object : CCArrayExt<GameObject*>(l->m_objects))
+    for (auto* object : geode::cocos::CCArrayExt<GameObject*>(l->m_objects))
         if (object && object->m_objectID == 3600) ++endTriggers;
     {
         std::ostringstream ff;
         ff << "uid,id,type,cx,cy,rot,scalex,scaley,radius,rectw,recth,"
               "force,minforce,maxforce,relative,range,forceid\n";
         long long n = 0;
-        for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+        for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
             auto* fb = geode::cast::typeinfo_cast<ForceBlockGameObject*>(obj);
             if (!fb) continue;
             const auto p = fb->getPosition();
@@ -725,7 +725,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
                << (fb->m_forceRange ? 1 : 0) << "," << fb->m_forceID << "\n";
             ++n;
         }
-        log::info("forceblocks: {} force blocks", n);
+        geode::log::info("forceblocks: {} force blocks", n);
         files.forceBlocks = ff.str();
     }
 
@@ -910,9 +910,9 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
         // bindings carry no offsets, and grouptrace's `on` column reads this field,
         // so whether `on` can witness a toggle depends on the answer. Read off a
         // live object rather than inferred from the member order. Logged once.
-        for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+        for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
             if (!obj) continue;
-            log::info("offsets: GameObject::m_isGroupDisabled=+{:#x} "
+            geode::log::info("offsets: GameObject::m_isGroupDisabled=+{:#x} "
                       "m_isGroupDisabledTemp=+{:#x}",
                       (size_t)(reinterpret_cast<char const*>(&obj->m_isGroupDisabled)
                                - reinterpret_cast<char const*>(obj)),
@@ -921,7 +921,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
             break;
         }
         long long nTrig = 0, nGrp = 0;
-        for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+        for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
             if (!obj) continue;
             if (obj->m_groupCount > 0 && obj->m_groups) {
                 gf << obj->m_uniqueID;
@@ -1120,7 +1120,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
             }
             ++nTrig;
         }
-        log::info("triggers: {} triggers with a target, {} grouped objects, "
+        geode::log::info("triggers: {} triggers with a target, {} grouped objects, "
                   "{} pickups", nTrig, nGrp, nItem);
         files.triggers = tf.str();
         files.objectGroups = gf.str();
@@ -1178,7 +1178,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
         rf << "uid,id,cx,cy,chan,ord,sord,sordd,spx,target,"
               "chanChanged,swarm,chanOnly,swch\n";
         long long n = 0;
-        for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+        for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
             if (!obj || (obj->m_objectID != 2900 && obj->m_objectID != 2899))
                 continue;
             auto* e = geode::cast::typeinfo_cast<EffectGameObject*>(obj);
@@ -1202,7 +1202,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
                 rf << "-,-,-\n";
             ++n;
         }
-        if (n) log::info("rotgameplay: {} rotation-gameplay objects", n);
+        if (n) geode::log::info("rotgameplay: {} rotation-gameplay objects", n);
         files.rotGameplay = rf.str();
     }
 
@@ -1218,7 +1218,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
               "relFade,eInType,eInRate,eInBuf,eOut,eOutType,eOutRate,eOutBuf,dur,scaleX,scaleXV,scaleY,scaleYV,"
               "rot,rotV\n";
         long long n = 0;
-        for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
+        for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
             if (!obj || obj->m_objectID < 3006 || obj->m_objectID > 3010) continue;
             auto* e = geode::cast::typeinfo_cast<EnterEffectObject*>(obj);
             if (!e) continue;
@@ -1241,7 +1241,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
                << e->m_areaRotationVariance << "\n";
             ++n;
         }
-        if (n) log::info("areas: {} area triggers", n);
+        if (n) geode::log::info("areas: {} area triggers", n);
         files.areas = af.str();
     }
 
@@ -1283,7 +1283,7 @@ inline void writeTriggerFiles(GJBaseGameLayer* l, GDsolverFiles& files,
         // players' +0xc48 and PlayerObject::postCollision's crush rule runs only while that is 0 (dp speed.hpp g_enablePlayerSqueeze).
         if (ls->m_enablePlayerSqueeze) sf << "enablePlayerSqueeze=1\n";
         files.levelSettings = sf.str();
-        log::info("levelsettings: fixRadiusCollision={} platformer={} "
+        geode::log::info("levelsettings: fixRadiusCollision={} platformer={} "
                   "reverse={}", (int)ls->m_fixRadiusCollision,
                   (int)ls->m_platformerMode, (int)ls->m_reverseGameplay);
     }
