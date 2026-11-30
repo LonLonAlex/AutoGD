@@ -3,6 +3,7 @@
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
+#include <Geode/binding/GJGroundLayer.hpp>
 #include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/binding/LocalLevelManager.hpp>
 #include <Geode/binding/SpawnTriggerGameObject.hpp>
@@ -419,6 +420,25 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
     world.maxRunSpeed = std::clamp(4.8 * speedScale, 3.2, 7.2);
     world.minY = std::min(-160.0, world.startY - 500.0);
     world.maxY = std::max(1800.0, world.startY + 1600.0);
+
+    // The ground layers are not GameObjects in m_objects, but they are real
+    // platformer collision surfaces. Model their top edges explicitly or a
+    // route would fall through the base floor in the synthetic world.
+    const auto addGroundSurface = [&](GJGroundLayer* ground) {
+        if (!ground) return;
+        const double groundY = static_cast<double>(ground->getPositionY());
+        if (!std::isfinite(groundY)) return;
+        if (!ground->isVisible() && !world.grounded) return;
+        world.solids.push_back({
+            world.startX - 1000.0,
+            world.startX + 1000.0,
+            groundY - 64.0,
+            groundY,
+            false
+        });
+    };
+    addGroundSurface(layer->m_groundLayer);
+    addGroundSurface(layer->m_groundLayer2);
 
     auto* anticheat = layer->m_anticheatSpike;
     for (auto* object : geode::cocos::CCArrayExt<GameObject*>(layer->m_objects)) {
