@@ -452,7 +452,8 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
         if (!ground) return;
         const double groundY = static_cast<double>(ground->getGroundY());
         if (!std::isfinite(groundY)) return;
-        if (!ground->isVisible() && !world.grounded) return;
+        // Visibility is purely visual: a hidden ground sprite can still
+        // be an active platformer collision surface.
         const double groundRight = std::max(
             world.startX + 1000.0,
             static_cast<double>(layer->m_levelLength) + 1000.0
