@@ -1,0 +1,3 @@
+[submodule "vendor/gdsolver"]
+	path = vendor/gdsolver
+	url = https://github.com/gdsolver/gdsolver.git
