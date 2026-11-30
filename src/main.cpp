@@ -45,7 +45,7 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.24-test";
+constexpr char const* kVersion = "0.9.25-test";
 
 GDsolverRoute g_route;
 PlatformerRoute g_platformerRoute;
