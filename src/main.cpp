@@ -414,10 +414,27 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
     world.startVY = player->m_yVelocity;
     world.halfWidth = std::max(5.0, static_cast<double>(playerRect.size.width) * 0.5);
     world.halfHeight = std::max(5.0, static_cast<double>(playerRect.size.height) * 0.5);
-    world.grounded = player->m_isOnGround || player->m_isOnSlope;
+    world.grounded = player->m_isOnGround || player->m_touchingGround ||
+        player->m_isOnSlope;
 
     const double speedScale = std::max(0.65, static_cast<double>(player->m_playerSpeed));
     world.maxRunSpeed = std::clamp(4.8 * speedScale, 3.2, 7.2);
+    const double gravity = std::abs(
+        static_cast<double>(player->m_gravity) *
+        static_cast<double>(player->m_gravityMod)
+    );
+    if (std::isfinite(gravity) && gravity > 0.05)
+        world.gravity = std::clamp(gravity, 0.15, 1.5);
+
+    // In current 2.2091 bindings this field is the platformer's horizontal
+    // release-friction ramp: actual friction is min(1, ramp + 0.2).
+    const double releaseFriction =
+        static_cast<double>(player->m_decelerationRamp) + 0.2;
+    if (std::isfinite(releaseFriction))
+        world.groundFriction = std::clamp(releaseFriction, 0.2, 1.0);
+    if (player->m_isOnIce)
+        world.groundFriction = std::max(world.groundFriction, 0.97);
+
     world.minY = std::min(-160.0, world.startY - 500.0);
     world.maxY = std::max(1800.0, world.startY + 1600.0);
 
@@ -429,9 +446,13 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
         const double groundY = static_cast<double>(ground->getPositionY());
         if (!std::isfinite(groundY)) return;
         if (!ground->isVisible() && !world.grounded) return;
+        const double groundRight = std::max(
+            world.startX + 1000.0,
+            static_cast<double>(layer->m_levelLength) + 1000.0
+        );
         world.solids.push_back({
             world.startX - 1000.0,
-            world.startX + 1000.0,
+            groundRight,
             groundY - 64.0,
             groundY,
             false
@@ -488,6 +509,9 @@ bool buildPlatformerWorld(PlayLayer* layer, PlatformerWorldData& world,
             true
         };
     }
+
+    world.minY = std::min(world.minY, world.goal.bottom - 300.0);
+    world.maxY = std::max(world.maxY, world.goal.top + 300.0);
 
     const double goalDistance = std::hypot(
         (world.goal.left + world.goal.right) * 0.5 - world.startX,
