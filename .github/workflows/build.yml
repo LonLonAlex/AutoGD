@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout AutoGD source
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Build with the official Geode build action
         id: build
