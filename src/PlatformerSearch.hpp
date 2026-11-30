@@ -34,6 +34,7 @@ struct PlatformerRect {
     bool slopeFloorTop = true;
     double slopeYLeft = 0.0;
     double slopeYRight = 0.0;
+    bool ground = false;
 };
 
 struct PlatformerWorldData {
