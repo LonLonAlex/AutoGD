@@ -6,19 +6,12 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 project(AutoGD VERSION 0.9.24)
 
-include(FetchContent)
-
-FetchContent_Declare(GDSolver
-    GIT_REPOSITORY https://github.com/gdsolver/gdsolver.git
-    GIT_TAG f8af39eab5c68cbe2bcae87cb9ea708b88b1a9c2
-    GIT_SHALLOW FALSE
-)
-FetchContent_GetProperties(GDSolver)
-if (NOT gdsolver_POPULATED)
-    FetchContent_Populate(GDSolver)
+# Pin the exact upstream solver revision as a Git submodule. The build action
+# checks out submodules recursively before CMake is configured.
+set(GDSOLVER_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/gdsolver")
+if (NOT EXISTS "${GDSOLVER_SOURCE_DIR}/src/mod/repair.hpp")
+    message(FATAL_ERROR "GDsolver source submodule is missing. Initialize submodules recursively.")
 endif()
-
-set(GDSOLVER_SOURCE_DIR "${gdsolver_SOURCE_DIR}")
 set(GDSOLVER_MOD_DIR "${GDSOLVER_SOURCE_DIR}/src/mod")
 
 # Compile the original reachability-DP engine as a separate library.
