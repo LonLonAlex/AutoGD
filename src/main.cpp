@@ -624,7 +624,7 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
                 autogd::g_searchFreezeLayer = nullptr;
             }
 
-            const auto solverStatus = autogd::g_route.status();
+            const auto solverStatus = autogd::activeRouteStatus();
             const bool keepGameplayFrozen =
                 autogd::g_searchFreezeRequested &&
                 autogd::autoPlayEnabled() &&
@@ -655,27 +655,26 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
 
         if (autogd::g_replayActive && isActivePlayLayer) {
             if (!autogd::autoPlayEnabled()) {
-                autogd::g_replayActive = false;
-                if (autogd::g_replayButtonHeld) {
-                    this->handleButton(false, 1, true);
-                    autogd::g_replayButtonHeld = false;
-                }
-                if (autogd::g_replayButtonHeld2) {
-                    this->handleButton(false, 1, false);
-                    autogd::g_replayButtonHeld2 = false;
-                }
+                autogd::releaseReplayButtons(this);
             } else {
-                const auto& edges = autogd::g_route.edges();
+                const auto& edges = autogd::activeRouteEdges();
                 while (autogd::g_replayInputIndex < edges.size() &&
                        edges[autogd::g_replayInputIndex].tick <= autogd::g_replayTick) {
                     const auto& edge = edges[autogd::g_replayInputIndex];
-                    // GDsolver's mask has independent player 1 and player 2
-                    // buttons. Inject on the matching body (player1=false = P2).
+                    // Classic routes use button 1; the platformer planner emits
+                    // button 1=jump, 2=left, 3=right at this same physics boundary.
                     autogd::g_replayInjecting = true;
-                    this->handleButton(edge.down, 1, !edge.player2);
+                    this->handleButton(edge.down, edge.button, !edge.player2);
                     autogd::g_replayInjecting = false;
-                    if (edge.player2) autogd::g_replayButtonHeld2 = edge.down;
-                    else autogd::g_replayButtonHeld = edge.down;
+                    if (edge.player2) {
+                        if (edge.button == 1) autogd::g_replayButtonHeld2 = edge.down;
+                    } else if (edge.button == 1) {
+                        autogd::g_replayButtonHeld = edge.down;
+                    } else if (edge.button == 2) {
+                        autogd::g_replayLeftHeld = edge.down;
+                    } else if (edge.button == 3) {
+                        autogd::g_replayRightHeld = edge.down;
+                    }
                     ++autogd::g_replayInputIndex;
                 }
             }
@@ -783,7 +782,7 @@ protected:
     void refreshStats() {
         if (!m_statsLabel) return;
 
-        const auto status = autogd::g_route.status();
+        const auto status = autogd::activeRouteStatus();
         const char* statusText =
             status == autogd::GDsolverRoute::Status::Searching ? "SEARCHING" :
             status == autogd::GDsolverRoute::Status::Ready ? "READY" :
@@ -795,7 +794,7 @@ protected:
         m_statsLabel->setString(fmt::format(
             "Status: {} | Inputs: {}{}",
             statusText,
-            autogd::g_route.edges().size(),
+            autogd::activeRouteEdges().size(),
             detail.empty() ? "" : fmt::format("\n{}", detail)
         ).c_str());
     }
@@ -992,7 +991,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // Normal Auto Play runs through GDsolver's complete repair loop:
         // search -> replay verification -> fixups/re-anchoring -> another search.
         // Keep the legacy one-shot adapter only for AutoGD's diagnostic batch scan.
-        if (!autogd::g_batchScan.active) {
+        if (!autogd::g_batchScan.active && !autogd::g_usePlatformerRoute) {
             if (autogd::nativeGDsolverSessionActive()) {
                 autogd::g_nativeOverlayPending = false;
                 // Native search HUD is driven by GJBaseGameLayer::update in the
@@ -1008,8 +1007,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             return;
         }
 
-        autogd::g_route.joinIfFinished();
-        auto status = autogd::g_route.status();
+        autogd::joinActiveRouteIfFinished();
+        auto status = autogd::activeRouteStatus();
 
         // If a scene transition cancelled the shared worker after this
         // PlayLayer marked its search as started, recover instead of displaying
@@ -1093,7 +1092,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 autogd::releaseSearchFreeze(this);
                 fields->failureReason = fmt::format(
                     "Could not start route search (solver status {})",
-                    static_cast<int>(autogd::g_route.status())
+                    static_cast<int>(autogd::activeRouteStatus())
                 );
                 autogd::g_lastFailureReason = fields->failureReason;
                 fields->failureReported = true;
@@ -1115,7 +1114,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (status == autogd::GDsolverRoute::Status::Searching) {
             // GDsolver publishes its current tick every search layer. Cancel a
             // worker only after it has truly stopped advancing.
-            if (autogd::g_route.checkWatchdog(
+            if (autogd::checkActiveRouteWatchdog(
                     std::chrono::seconds(180), std::chrono::seconds(300))) {
                 log::warn("AutoGD: solver watchdog requested cancellation");
             }
@@ -1128,7 +1127,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         if (status == autogd::GDsolverRoute::Status::Failed) {
             if (!autogd::g_batchScan.active)
                 autogd::releaseSearchFreeze(this);
-            fields->failureReason = autogd::g_route.error();
+            fields->failureReason = autogd::activeRouteError();
             autogd::g_lastFailureReason = fields->failureReason;
             fields->failureReported = true;
             log::warn("AutoGD: no usable route was produced: {}", fields->failureReason);
@@ -1211,7 +1210,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 autogd::g_replayButtonHeld2 = false;
             }
 
-            const auto& edges = autogd::g_route.edges();
+            const auto& edges = autogd::activeRouteEdges();
             const long long nextInputTick =
                 autogd::g_replayInputIndex < edges.size()
                     ? edges[autogd::g_replayInputIndex].tick : -1;
@@ -1250,7 +1249,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         const bool restartPlan =
             fields->replayStarted &&
-            autogd::g_route.status() == autogd::GDsolverRoute::Status::Ready &&
+            autogd::activeRouteStatus() == autogd::GDsolverRoute::Status::Ready &&
             autogd::autoPlayEnabled() &&
             !fields->planFailedInGame;
 
@@ -1313,7 +1312,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // A scene-driven transition must never cancel the next level's solver:
         // the new PlayLayer may already have reached its first postUpdate.
         if (!expectedBatchTransition) {
-            autogd::g_route.cancelAndReset();
+            autogd::cancelActiveRouteAndReset();
         } else {
             log::info("AutoGD official scan: preserving next-level solver state");
         }
@@ -1361,7 +1360,7 @@ private:
         autogd::g_batchScan.advancePending = false;
         ++autogd::g_batchScan.index;
 
-        autogd::g_route.cancelAndReset();
+        autogd::cancelActiveRouteAndReset();
         autogd::g_replayActive = false;
         autogd::g_replayInjecting = false;
         autogd::g_replayButtonHeld = false;
@@ -1393,10 +1392,10 @@ private:
             autogd::g_replayButtonHeld2 = false;
         }
 
-        const auto status = autogd::g_route.status();
+        const auto status = autogd::activeRouteStatus();
         if (fields->searchStarted || fields->replayStarted ||
             status != autogd::GDsolverRoute::Status::Idle) {
-            autogd::g_route.cancelAndReset();
+            autogd::cancelActiveRouteAndReset();
         }
 
         autogd::g_replayTick = 0;
@@ -1695,7 +1694,7 @@ private:
                     std::max<long long>(0, tick - tickFrom)
                 ) / static_cast<double>(total);
                 phase = "SEARCHING";
-            } else if (autogd::g_route.watchdogTriggered()) {
+            } else if (autogd::activeRouteWatchdogTriggered()) {
                 phase = "SEARCH WATCHDOG";
             } else {
                 phase = "PREPARING / VERIFYING";
@@ -1782,7 +1781,7 @@ private:
         fields->status->setVisible(show && !fields->loadingScreenVisible);
         if (!show || (++fields->statusCounter % 12) != 0) return;
 
-        const auto solverStatus = autogd::g_route.status();
+        const auto solverStatus = autogd::activeRouteStatus();
         const char* state = "IDLE";
         if (!enabled) state = "OFF";
         else if (fields->replayCompleted) state = "COMPLETE";
