@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.9.23",
+  "version": "0.9.24",
   "developer": "AutoGD Project",
-  "description": "Use GDsolver",
+  "description": "AutoGD using the GDsolver search and repair engine",
   "tags": [
     "gameplay",
     "utility",
