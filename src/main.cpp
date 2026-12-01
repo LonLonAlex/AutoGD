@@ -45,11 +45,12 @@ using namespace geode::prelude;
 
 namespace autogd {
 
-constexpr char const* kVersion = "0.9.25-test";
+constexpr char const* kVersion = "AutoGD1.0_release";
 
 GDsolverRoute g_route;
 PlatformerRoute g_platformerRoute;
 bool g_usePlatformerRoute = false;
+bool g_isPlatformerLevel = false;
 
 GDsolverRoute::Status activeRouteStatus() {
     return g_usePlatformerRoute ? g_platformerRoute.status() : g_route.status();
@@ -360,22 +361,30 @@ bool showStatusEnabled() {
 void armNativeGDsolverSolve(GJGameLevel* level) {
     g_nativeOverlayPending = false;
     g_usePlatformerRoute = false;
-    if (!level || !autoPlayEnabled() || g_batchScan.active) return;
+    g_isPlatformerLevel = false;
+    if (!level) return;
 
-    // "kA22" is the level-header platformer flag. Decide before PlayLayer::init:
-    // GDsolver's classic search must not be armed for a level it explicitly refuses.
+    // Detect platformer levels regardless of the Auto Play toggle, then
+    // skip all solver setup for them in this release.
     const auto rawLevel = rawLevelStringForSolver(level);
     const int platformerFlag = readLevelHeaderIntForSolver(rawLevel, "kA22", 0);
     if (platformerFlag == 1) {
-        g_usePlatformerRoute = true;
-        g_nativeOverlayPending = false;
+        g_isPlatformerLevel = true;
+        g_platformerRoute.cancelAndReset();
+        g_replayActive = false;
+        g_replayInjecting = false;
+        g_replayInputIndex = 0;
+        g_replayTick = 0;
         g_searchFreezeRequested = false;
         p1::g_uiArmedLevel = nullptr;
         p1::g_uiMode = 0;
-        log::info("AutoGD: platformer detected from kA22; selecting independent 2D route search");
+        log::info("AutoGD: platformer detected; search is disabled in this release");
         return;
     }
 
+    if (!autoPlayEnabled() || g_batchScan.active) return;
+
+    // Keep the original GDsolver search and repair path for classic levels.
     g_nativeOverlayPending = true;
     p1::g_uiMode = p1::UI_MODE_SOLVE;
     p1::g_uiCoins = false;
@@ -1000,6 +1009,20 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         this->ensureStatusLabel();
 
+        // Platformer route search is intentionally disabled for AutoGD 1.0.
+        // Return before any search, replay, or repair adapter can be entered.
+        if (autogd::g_isPlatformerLevel) {
+            this->hideLoadingScreen();
+            this->updateStatusText();
+            if (autogd::g_batchScan.active) {
+                this->finishBatchTest(
+                    fields, "UNAVAILABLE",
+                    "Platformer is being developed"
+                );
+            }
+            return;
+        }
+
         if (autogd::g_batchScan.active) {
             log::debug("AutoGD official scan active at {}", autogd::currentBatchLevelLabel());
         }
@@ -1483,7 +1506,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AutoGD 0.9.24-test: ON", "chatFont.fnt");
+        auto* label = CCLabelBMFont::create(autogd::kVersion, "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -1865,6 +1888,12 @@ private:
         auto* fields = m_fields.self();
         if (!fields->status) return;
 
+        if (autogd::g_isPlatformerLevel) {
+            fields->status->setString("Platformer is being developed");
+            fields->status->setVisible(true);
+            return;
+        }
+
         const bool enabled = autogd::autoPlayEnabled();
         const bool show = autogd::showStatusEnabled();
         fields->status->setVisible(show && !fields->loadingScreenVisible);
@@ -1905,7 +1934,7 @@ private:
                 autogd::kOfficialLevels[autogd::g_batchScan.index].name)
             : std::string{};
         fields->status->setString(fmt::format(
-            "{}AutoGD {}: {} | {}{}",
+            "{}{}: {} | {}{}",
             batchPrefix,
             autogd::kVersion,
             enabled ? "ON" : "OFF",
