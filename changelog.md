@@ -1,3 +1,9 @@
+# AutoGD1.0_release
+
+- Disabled platformer route search entirely; platformer levels now display “Platformer is being developed” at the top.
+- Preserved the original GDsolver search and repair path for classic levels.
+- Geode package version is 1.0.0; the in-game release label is AutoGD1.0_release.
+
 # AutoGD 0.9.24 test
 
 - Integrated GDsolver's native in-game search/repair loop: DP search, replay verification, fixup recording, re-anchoring, checkpoint flights and repeated tail searches.
