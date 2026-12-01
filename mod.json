@@ -5,9 +5,9 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "0.9.24",
+  "version": "1.0.0",
   "developer": "AutoGD Project",
-  "description": "AutoGD using the GDsolver search and repair engine",
+  "description": "AutoGD uses GDsolver for classic levels. Platformer support is in development.",
   "tags": [
     "gameplay",
     "utility",
