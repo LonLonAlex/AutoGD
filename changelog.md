@@ -1,5 +1,11 @@
 # AutoGD1.0_release
 
+- Reworked the loading screen to match the supplied black-and-white layout and Geometry Dash font.
+- The upper bar is AI READINESS and represents Level Reached; the lower bar is LOADING LEVEL.
+- Removed the official-level diagnostic action from the settings window.
+- Preserved the original GDsolver flow for classic levels.
+
+
 - Disabled platformer route search entirely; platformer levels now display “Platformer is being developed” at the top.
 - Preserved the original GDsolver search and repair path for classic levels.
 - Geode package version is 1.0.0; the in-game release label is AutoGD1.0_release.
