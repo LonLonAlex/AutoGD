@@ -1616,16 +1616,16 @@ private:
             fields->loadingLevelLabel->setString("AI READINESS-0%");
         if (fields->loadingSearchLabel)
             fields->loadingSearchLabel->setString("LOADING LEVEL-0%");
-        if (fields->loadingLevelFill) {
-            const auto size = fields->loadingPanel
-                ? fields->loadingPanel->getContentSize() : CCSizeZero;
-            fields->loadingLevelFill->setContentSize({1.0f, size.height});
+        if (fields->loadingLevelFill && fields->loadingPanel) {
+            fields->loadingLevelFill->setContentSize({
+                1.0f, fields->loadingPanel->getContentSize().height
+            });
             fields->loadingLevelFill->setVisible(false);
         }
-        if (fields->loadingSearchFill) {
-            const auto size = fields->loadingAccent
-                ? fields->loadingAccent->getContentSize() : CCSizeZero;
-            fields->loadingSearchFill->setContentSize({1.0f, size.height});
+        if (fields->loadingSearchFill && fields->loadingAccent) {
+            fields->loadingSearchFill->setContentSize({
+                1.0f, fields->loadingAccent->getContentSize().height
+            });
             fields->loadingSearchFill->setVisible(false);
         }
         fields->lastLoadingRefresh = std::chrono::steady_clock::time_point{};
