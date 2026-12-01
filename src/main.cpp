@@ -833,7 +833,7 @@ protected:
         this->setKeypadEnabled(true);
 
         auto description = CCLabelBMFont::create(
-            "AutoGD 0.9.24 TEST | Long-level search",
+            autogd::kVersion,
             "chatFont.fnt"
         );
         description->setScale(0.55f);
@@ -843,19 +843,6 @@ protected:
         this->addToggle("Autopilot", "auto-play", true, 150.0f);
         this->addToggle("Show in-game stats", "show-status", true, 108.0f);
 
-        auto* scanSprite = ButtonSprite::create(
-            "SCAN ALL OFFICIAL LEVELS", 190, true, "goldFont.fnt", "GJ_button_01.png", 28, 0.55f
-        );
-        if (scanSprite) {
-            auto* scanButton = CCMenuItemSpriteExtra::create(
-                scanSprite, this, menu_selector(AutoGDLevelsPopup::onStartOfficialScan)
-            );
-            if (scanButton) {
-                scanButton->setPosition({185.0f, 55.0f});
-                m_buttonMenu->addChild(scanButton);
-            }
-        }
-
         m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_statsLabel->setScale(0.36f);
         m_statsLabel->setAnchorPoint({0.0f, 0.5f});
@@ -863,11 +850,6 @@ protected:
         m_mainLayer->addChild(m_statsLabel);
         this->refreshStats();
         return true;
-    }
-
-    void onStartOfficialScan(CCObject*) {
-        if (autogd::g_batchScan.active) return;
-        autogd::startOfficialBatchScan();
     }
 
     void onToggle(CCObject* sender) {
@@ -886,7 +868,7 @@ protected:
 
         const auto status = autogd::activeRouteStatus();
         const char* statusText =
-            status == autogd::GDsolverRoute::Status::Searching ? "SEARCHING" :
+            status == autogd::GDsolverRoute::Status::Searching ? "LOADING" :
             status == autogd::GDsolverRoute::Status::Ready ? "READY" :
             status == autogd::GDsolverRoute::Status::Failed ? "NO ROUTE" :
             autogd::g_lastFailureReason.empty() ? "IDLE" : "UNAVAILABLE";
@@ -981,17 +963,10 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         Ref<CCLayerColor> loadingSearchTrack;
         Ref<CCLayerColor> loadingSearchFill;
         Ref<geode::Label> loadingHeading;
-        Ref<geode::Label> loadingMessage;
-        Ref<geode::Label> loadingSubtitle;
-        Ref<geode::Label> loadingTimer;
-        Ref<geode::Label> loadingPhase;
         Ref<geode::Label> loadingLevelLabel;
         Ref<geode::Label> loadingSearchLabel;
-        Ref<geode::Label> loadingProgress;
         bool loadingScreenVisible = false;
-        std::chrono::steady_clock::time_point searchStartedAt{};
         std::chrono::steady_clock::time_point lastLoadingRefresh{};
-        long long lastLoadingSecond = -1;
         bool searchStarted = false;
         bool replayStarted = false;
         bool replayCompleted = false;
@@ -1144,13 +1119,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         }
 
         if (status == autogd::GDsolverRoute::Status::Idle && !fields->searchStarted) {
-            const auto batchLabel = autogd::currentBatchLevelLabel();
-            this->showLoadingScreen(
-                autogd::g_batchScan.active ? "OFFICIAL LEVEL SCAN" : "PREPARING LEVEL",
-                autogd::g_batchScan.active
-                    ? batchLabel.c_str()
-                    : "CHECKING GAME MODE AND READING LEVEL OBJECTS"
-            );
+            this->showLoadingScreen();
 
             bool searchStarted = false;
 
@@ -1168,12 +1137,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 }
 
                 autogd::g_lastFailureReason.clear();
-                this->showLoadingScreen(
-                    "SEARCHING PLATFORMER ROUTE",
-                    "2D SEARCH: LEFT / RIGHT / JUMP"
-                );
-                fields->searchStartedAt = std::chrono::steady_clock::now();
-                fields->lastLoadingSecond = -1;
+                this->showLoadingScreen();
                 log::info("AutoGD: starting independent platformer 2D search; objects={}",
                           m_objects->count());
                 searchStarted = autogd::g_platformerRoute.start(std::move(world));
@@ -1216,12 +1180,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 const auto outputPath = (Mod::get()->getPersistentDir() /
                     "autogd-route-plan.txt").string();
 
-                this->showLoadingScreen(
-                    "SEARCHING FOR A COMPLETE ROUTE",
-                    "THE LEVEL WILL START WHEN A ROUTE IS READY"
-                );
-                fields->searchStartedAt = std::chrono::steady_clock::now();
-                fields->lastLoadingSecond = -1;
+                this->showLoadingScreen();
 
                 log::info("AutoGD: {} starting GDsolver; objects={}",
                           autogd::g_batchScan.active
@@ -1518,18 +1477,17 @@ private:
         fields->status = label;
     }
 
-    void showLoadingScreen(const char* headingText, const char* messageText) {
+    void showLoadingScreen() {
         auto* fields = m_fields.self();
 
         if (!fields->loadingScreen) {
-            // Match GDsolver's working HUD placement: attach the overlay to the
-            // PlayLayer's direct parent, not to PlayLayer and not to a guessed scene.
-            // That parent is still visited when GDsolver suppresses PlayLayer::visit().
+            // The overlay and each visual remain direct children of the scene
+            // parent, so they stay visible while the game layer is hidden.
             auto* overlayParent = this->getParent();
             if (!overlayParent)
                 overlayParent = CCDirector::sharedDirector()->getRunningScene();
             if (!overlayParent) {
-                log::warn("AutoGD: cannot create search overlay (no scene parent)");
+                log::warn("AutoGD: cannot create loading screen (no scene parent)");
                 return;
             }
 
@@ -1537,128 +1495,104 @@ private:
             constexpr int overlayBaseZ = 1 << 20;
 
             auto* background = CCLayerColor::create(
-                ccColor4B{0, 0, 0, 255},
-                winSize.width,
-                winSize.height
+                ccColor4B{0, 0, 0, 255}, winSize.width, winSize.height
             );
             if (!background) return;
             background->setPosition(CCPointZero);
             overlayParent->addChild(background, overlayBaseZ);
             fields->loadingScreen = background;
 
-            auto makeLabel = [overlayParent](const char* text, const char* font,
-                                float scale, CCPoint position, ccColor3B color,
-                                const char* id) -> geode::Label* {
+            auto makeLabel = [overlayParent](const char* value, float scale,
+                                  CCPoint position, const char* id) -> geode::Label* {
                 auto* label = geode::Label::create(
-                    std::string(text), geode::ZStringView(font)
+                    std::string(value), geode::ZStringView("bigFont.fnt")
                 );
                 if (!label) return nullptr;
                 label->setAnchorPoint({0.5f, 0.5f});
                 label->setScale(scale);
                 label->setPosition(position);
-                label->setColor(color);
+                label->setColor(ccColor3B{255, 255, 255});
                 label->setID(id);
-                // Like GDSolver's HUD, text is a direct child of the scene parent.
-                overlayParent->addChild(label, (1 << 20) + 10);
+                overlayParent->addChild(label, overlayBaseZ + 10);
                 return label;
             };
 
             fields->loadingHeading = makeLabel(
-                "AUTOGD", "bigFont.fnt", 0.82f,
-                {winSize.width * 0.5f, winSize.height * 0.70f},
-                ccColor3B{235, 242, 255}, "autogd-search-title"
-            );
-            fields->loadingMessage = makeLabel(
-                "", "bigFont.fnt", 0.62f,
-                {winSize.width * 0.5f, winSize.height * 0.60f},
-                ccColor3B{255, 255, 255}, "autogd-search-heading"
-            );
-            fields->loadingSubtitle = makeLabel(
-                "", "chatFont.fnt", 0.48f,
-                {winSize.width * 0.5f, winSize.height * 0.535f},
-                ccColor3B{155, 170, 192}, "autogd-search-subtitle"
-            );
-
-            // Keep each visual as a direct scene-parent child. This mirrors GDsolver's
-            // overlay path and avoids a nested CCLayerColor visit chain during render skip.
-            const float panelWidth = std::min(560.0f, std::max(220.0f, winSize.width - 48.0f));
-            const float panelHeight = std::max(170.0f, std::min(220.0f, winSize.height * 0.30f));
-            const float panelX = (winSize.width - panelWidth) * 0.5f;
-            const float panelY = winSize.height * 0.13f;
-            auto* panel = CCLayerColor::create(
-                ccColor4B{12, 17, 27, 238}, panelWidth, panelHeight
-            );
-            if (!panel) return;
-            panel->setPosition({panelX, panelY});
-            panel->setID("autogd-search-panel");
-            overlayParent->addChild(panel, overlayBaseZ + 1);
-            fields->loadingPanel = panel;
-
-            auto* accent = CCLayerColor::create(
-                ccColor4B{64, 148, 255, 255}, panelWidth, 3.0f
-            );
-            if (accent) {
-                accent->setPosition({panelX, panelY + panelHeight - 3.0f});
-                overlayParent->addChild(accent, overlayBaseZ + 2);
-                fields->loadingAccent = accent;
-            }
-
-            const float centerX = panelX + panelWidth * 0.5f;
-            fields->loadingTimer = makeLabel(
-                "SEARCH TIME: 0 SEC", "chatFont.fnt", 0.54f,
-                {centerX, panelY + panelHeight - 23.0f},
-                ccColor3B{205, 218, 238}, "autogd-search-time"
-            );
-            fields->loadingPhase = makeLabel(
-                "ITERATION 0  |  STARTING", "chatFont.fnt", 0.48f,
-                {centerX, panelY + panelHeight - 49.0f},
-                ccColor3B{245, 248, 255}, "autogd-search-phase"
+                "AUTOGDV1.0AI", 1.28f,
+                {winSize.width * 0.5f, winSize.height * 0.90f},
+                "autogd-release-title"
             );
             fields->loadingLevelLabel = makeLabel(
-                "LEVEL VERIFIED 0.0%  |  X 0 / 0", "chatFont.fnt", 0.43f,
-                {centerX, panelY + panelHeight - 77.0f},
-                ccColor3B{150, 218, 180}, "autogd-level-progress-label"
+                "AI READINESS-0%", 1.02f,
+                {winSize.width * 0.5f, winSize.height * 0.64f},
+                "autogd-ai-readiness"
             );
             fields->loadingSearchLabel = makeLabel(
-                "SEARCH 0.0%  |  TICK 0 / 0", "chatFont.fnt", 0.43f,
-                {centerX, panelY + panelHeight - 119.0f},
-                ccColor3B{145, 190, 255}, "autogd-search-progress-label"
+                "LOADING LEVEL-0%", 1.02f,
+                {winSize.width * 0.5f, winSize.height * 0.43f},
+                "autogd-loading-level"
             );
 
-            const float barWidth = panelWidth - 56.0f;
-            const float barX = panelX + (panelWidth - barWidth) * 0.5f;
-            auto* levelTrack = CCLayerColor::create(
-                ccColor4B{38, 51, 65, 255}, barWidth, 7.0f
+            // Each bar is a white outline, a black interior, and a white
+            // progress area that grows from left to right.
+            const float barWidth = winSize.width * 0.71f;
+            const float barHeight = std::max(26.0f, winSize.height * 0.086f);
+            const float border = std::max(2.0f, winSize.height * 0.0045f);
+            const float barX = (winSize.width - barWidth) * 0.5f;
+            const float innerWidth = std::max(1.0f, barWidth - border * 2.0f);
+            const float innerHeight = std::max(1.0f, barHeight - border * 2.0f);
+
+            const float readinessY = winSize.height * 0.55f - barHeight * 0.5f;
+            auto* readinessBorder = CCLayerColor::create(
+                ccColor4B{255, 255, 255, 255}, barWidth, barHeight
             );
-            auto* levelFill = CCLayerColor::create(
-                ccColor4B{75, 190, 132, 255}, 1.0f, 7.0f
+            auto* readinessInterior = CCLayerColor::create(
+                ccColor4B{0, 0, 0, 255}, innerWidth, innerHeight
             );
-            auto* searchTrack = CCLayerColor::create(
-                ccColor4B{38, 51, 65, 255}, barWidth, 7.0f
+            auto* readinessFill = CCLayerColor::create(
+                ccColor4B{255, 255, 255, 255}, 1.0f, innerHeight
             );
-            auto* searchFill = CCLayerColor::create(
-                ccColor4B{75, 151, 255, 255}, 1.0f, 7.0f
-            );
-            if (levelTrack && levelFill && searchTrack && searchFill) {
-                levelTrack->setPosition({barX, panelY + panelHeight - 95.0f});
-                levelFill->setPosition({barX, panelY + panelHeight - 95.0f});
-                searchTrack->setPosition({barX, panelY + panelHeight - 137.0f});
-                searchFill->setPosition({barX, panelY + panelHeight - 137.0f});
-                overlayParent->addChild(levelTrack, overlayBaseZ + 2);
-                overlayParent->addChild(levelFill, overlayBaseZ + 3);
-                overlayParent->addChild(searchTrack, overlayBaseZ + 2);
-                overlayParent->addChild(searchFill, overlayBaseZ + 3);
-                fields->loadingLevelTrack = levelTrack;
-                fields->loadingLevelFill = levelFill;
-                fields->loadingSearchTrack = searchTrack;
-                fields->loadingSearchFill = searchFill;
+            if (readinessBorder && readinessInterior && readinessFill) {
+                readinessBorder->setPosition({barX, readinessY});
+                readinessInterior->setPosition({barX + border, readinessY + border});
+                readinessFill->setPosition({barX + border, readinessY + border});
+                readinessBorder->setID("autogd-readiness-border");
+                readinessInterior->setID("autogd-readiness-interior");
+                readinessFill->setID("autogd-readiness-fill");
+                readinessFill->setVisible(false);
+                overlayParent->addChild(readinessBorder, overlayBaseZ + 2);
+                overlayParent->addChild(readinessInterior, overlayBaseZ + 3);
+                overlayParent->addChild(readinessFill, overlayBaseZ + 4);
+                fields->loadingLevelTrack = readinessBorder;
+                fields->loadingPanel = readinessInterior;
+                fields->loadingLevelFill = readinessFill;
             }
 
-            fields->loadingProgress = makeLabel(
-                "ACTIVE STATES: 0  |  ANCHOR: 0", "chatFont.fnt", 0.40f,
-                {centerX, panelY + 15.0f},
-                ccColor3B{150, 164, 184}, "autogd-search-details"
+            const float loadingY = winSize.height * 0.33f - barHeight * 0.5f;
+            auto* loadingBorder = CCLayerColor::create(
+                ccColor4B{255, 255, 255, 255}, barWidth, barHeight
             );
+            auto* loadingInterior = CCLayerColor::create(
+                ccColor4B{0, 0, 0, 255}, innerWidth, innerHeight
+            );
+            auto* loadingFill = CCLayerColor::create(
+                ccColor4B{255, 255, 255, 255}, 1.0f, innerHeight
+            );
+            if (loadingBorder && loadingInterior && loadingFill) {
+                loadingBorder->setPosition({barX, loadingY});
+                loadingInterior->setPosition({barX + border, loadingY + border});
+                loadingFill->setPosition({barX + border, loadingY + border});
+                loadingBorder->setID("autogd-loading-border");
+                loadingInterior->setID("autogd-loading-interior");
+                loadingFill->setID("autogd-loading-fill");
+                loadingFill->setVisible(false);
+                overlayParent->addChild(loadingBorder, overlayBaseZ + 2);
+                overlayParent->addChild(loadingInterior, overlayBaseZ + 3);
+                overlayParent->addChild(loadingFill, overlayBaseZ + 4);
+                fields->loadingSearchTrack = loadingBorder;
+                fields->loadingAccent = loadingInterior;
+                fields->loadingSearchFill = loadingFill;
+            }
         }
 
         fields->loadingScreenVisible = true;
@@ -1673,19 +1607,28 @@ private:
         show(fields->loadingSearchTrack);
         show(fields->loadingSearchFill);
         show(fields->loadingHeading);
-        show(fields->loadingMessage);
-        show(fields->loadingSubtitle);
-        show(fields->loadingTimer);
-        show(fields->loadingPhase);
         show(fields->loadingLevelLabel);
         show(fields->loadingSearchLabel);
-        show(fields->loadingProgress);
 
-        if (fields->loadingHeading) fields->loadingHeading->setString("AUTOGD");
-        if (fields->loadingMessage) fields->loadingMessage->setString(headingText);
-        if (fields->loadingSubtitle) fields->loadingSubtitle->setString(messageText);
+        if (fields->loadingHeading)
+            fields->loadingHeading->setString("AUTOGDV1.0AI");
+        if (fields->loadingLevelLabel)
+            fields->loadingLevelLabel->setString("AI READINESS-0%");
+        if (fields->loadingSearchLabel)
+            fields->loadingSearchLabel->setString("LOADING LEVEL-0%");
+        if (fields->loadingLevelFill) {
+            const auto size = fields->loadingPanel
+                ? fields->loadingPanel->getContentSize() : CCSizeZero;
+            fields->loadingLevelFill->setContentSize({1.0f, size.height});
+            fields->loadingLevelFill->setVisible(false);
+        }
+        if (fields->loadingSearchFill) {
+            const auto size = fields->loadingAccent
+                ? fields->loadingAccent->getContentSize() : CCSizeZero;
+            fields->loadingSearchFill->setContentSize({1.0f, size.height});
+            fields->loadingSearchFill->setVisible(false);
+        }
         fields->lastLoadingRefresh = std::chrono::steady_clock::time_point{};
-        fields->lastLoadingSecond = -1;
         if (fields->status) fields->status->setVisible(false);
     }
 
@@ -1703,20 +1646,17 @@ private:
         hide(fields->loadingSearchTrack);
         hide(fields->loadingSearchFill);
         hide(fields->loadingHeading);
-        hide(fields->loadingMessage);
-        hide(fields->loadingSubtitle);
-        hide(fields->loadingTimer);
-        hide(fields->loadingPhase);
         hide(fields->loadingLevelLabel);
         hide(fields->loadingSearchLabel);
-        hide(fields->loadingProgress);
         if (fields->status)
             fields->status->setVisible(autogd::showStatusEnabled());
     }
 
     void updateSearchScreen(bool nativeSession) {
         auto* fields = m_fields.self();
-        if (!fields->loadingScreenVisible || !fields->loadingTimer) return;
+        if (!fields->loadingScreenVisible ||
+            !fields->loadingLevelLabel || !fields->loadingSearchLabel)
+            return;
 
         const auto now = std::chrono::steady_clock::now();
         if (fields->lastLoadingRefresh.time_since_epoch().count() != 0 &&
@@ -1724,156 +1664,83 @@ private:
             return;
         fields->lastLoadingRefresh = now;
 
-        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-            now - fields->searchStartedAt
-        ).count();
-        if (elapsed != fields->lastLoadingSecond) {
-            fields->lastLoadingSecond = elapsed;
-            fields->loadingTimer->setString(
-                fmt::format("SEARCH TIME: {} SEC", elapsed).c_str()
-            );
-        }
-
         const bool useNative = nativeSession && p1::g_started && p1::g_cfg.dpSolve;
         const auto dpProgress = dpcore::progress();
-        const float levelLength = PlayLayer::get() ? PlayLayer::get()->m_levelLength : 0.0f;
+        const float levelLength =
+            PlayLayer::get() ? PlayLayer::get()->m_levelLength : 0.0f;
 
         double levelX = 0.0;
-        double searchFraction = 0.0;
-        long long tick = 0;
-        long long tickFrom = 0;
-        long long tickHorizon = 0;
-        std::size_t activeStates = 0;
-        int iteration = 0;
-        long long anchorTick = 0;
-        long long deepestTick = 0;
-        std::string phase = "PREPARING SEARCH";
+        double loadingFraction = 0.0;
 
         if (useNative) {
-            // These are the same two independent measures shown by GDSolver's own HUD:
-            // verified progress along the level, and the current DP search's tick horizon.
             levelX = static_cast<double>(p1::g_hudVerifiedX);
-            iteration = p1::g_hudIter;
-            anchorTick = p1::g_hudAnchorT;
-            deepestTick = p1::dpsolve::g_bestDeath;
-            if (!p1::g_hudPhase.empty()) phase = p1::g_hudPhase;
-            else if (dpProgress.running) phase = "SEARCHING";
-            else if (p1::dpsolve::jobInFlight()) phase = "REPAIR / RE-ANCHOR";
-            else phase = "VERIFYING ROUTE";
-
             if (dpProgress.running) {
-                tick = dpProgress.tick;
-                tickFrom = dpProgress.from;
-                tickHorizon = dpProgress.horizon;
-                activeStates = dpProgress.alive;
-                const long long total = std::max<long long>(0, tickHorizon - tickFrom);
+                const long long total = std::max<long long>(
+                    0, dpProgress.horizon - dpProgress.from
+                );
                 if (total > 0) {
-                    searchFraction = static_cast<double>(
-                        std::max<long long>(0, tick - tickFrom)
+                    loadingFraction = static_cast<double>(
+                        std::max<long long>(0, dpProgress.tick - dpProgress.from)
                     ) / static_cast<double>(total);
                 }
             }
-        } else {
-            if (autogd::g_usePlatformerRoute) {
-            const auto routeProgress = autogd::g_platformerRoute.progress();
-            levelX = routeProgress.x;
-            tick = routeProgress.tick;
-            tickFrom = routeProgress.from;
-            tickHorizon = routeProgress.horizon;
-            activeStates = routeProgress.alive;
-            const long long total = std::max<long long>(0, tickHorizon - tickFrom);
-            if (routeProgress.running && total > 0) {
-                searchFraction = static_cast<double>(
-                    std::max<long long>(0, tick - tickFrom)
+        } else if (autogd::g_usePlatformerRoute) {
+            const auto progress = autogd::g_platformerRoute.progress();
+            levelX = progress.x;
+            const long long total = std::max<long long>(
+                0, progress.horizon - progress.from
+            );
+            if (progress.running && total > 0) {
+                loadingFraction = static_cast<double>(
+                    std::max<long long>(0, progress.tick - progress.from)
                 ) / static_cast<double>(total);
-                phase = "PLATFORMER 2D SEARCH";
-            } else if (autogd::activeRouteWatchdogTriggered()) {
-                phase = "PLATFORMER WATCHDOG";
-            } else {
-                phase = "PREPARING / VERIFYING";
             }
         } else {
-            const auto routeProgress = autogd::g_route.progress();
-            levelX = routeProgress.x;
-            tick = routeProgress.tick;
-            tickFrom = routeProgress.from;
-            tickHorizon = routeProgress.horizon;
-            activeStates = routeProgress.alive;
-            const long long total = std::max<long long>(0, tickHorizon - tickFrom);
-            if (routeProgress.running && total > 0) {
-                searchFraction = static_cast<double>(
-                    std::max<long long>(0, tick - tickFrom)
+            const auto progress = autogd::g_route.progress();
+            levelX = progress.x;
+            const long long total = std::max<long long>(
+                0, progress.horizon - progress.from
+            );
+            if (progress.running && total > 0) {
+                loadingFraction = static_cast<double>(
+                    std::max<long long>(0, progress.tick - progress.from)
                 ) / static_cast<double>(total);
-                phase = "SEARCHING";
-            } else if (autogd::activeRouteWatchdogTriggered()) {
-                phase = "SEARCH WATCHDOG";
-            } else {
-                phase = "PREPARING / VERIFYING";
             }
-        }
         }
 
-        const double safeLevelLength = std::max(0.0, static_cast<double>(levelLength));
-        const double levelFraction = safeLevelLength > 1.0
-            ? levelX / safeLevelLength : 0.0;
+        const double safeLevelLength =
+            std::max(0.0, static_cast<double>(levelLength));
         const auto clampFraction = [](double value) {
             return std::max(0.0, std::min(1.0, value));
         };
-        const double shownLevelFraction = clampFraction(levelFraction);
-        const double shownSearchFraction = clampFraction(searchFraction);
+        const double readinessFraction = clampFraction(
+            safeLevelLength > 1.0 ? levelX / safeLevelLength : 0.0
+        );
+        loadingFraction = clampFraction(loadingFraction);
 
-        if (fields->loadingPhase) {
-            fields->loadingPhase->setString(
-                fmt::format("ITERATION {}  |  {}",
-                            iteration, phase).c_str()
-            );
-        }
-        if (fields->loadingLevelLabel) {
-            fields->loadingLevelLabel->setString(
-                fmt::format("{} {:5.1f}%  |  X {:.0f} / {:.0f}",
-                            useNative ? "LEVEL VERIFIED" : "LEVEL REACHED",
-                            shownLevelFraction * 100.0, levelX,
-                            safeLevelLength).c_str()
-            );
-        }
-        if (fields->loadingSearchLabel) {
-            if (tickHorizon > tickFrom) {
-                fields->loadingSearchLabel->setString(
-                    fmt::format("SEARCH {:5.1f}%  |  TICK {} / {}",
-                                shownSearchFraction * 100.0, tick, tickHorizon).c_str()
-                );
-            } else if (useNative && p1::dpsolve::jobInFlight()) {
-                fields->loadingSearchLabel->setString(
-                    fmt::format("REPAIR ROUND {}  |  ANCHOR {}",
-                                p1::dpsolve::g_iter, anchorTick).c_str()
-                );
-            } else if (useNative) {
-                fields->loadingSearchLabel->setString("VERIFYING ROUTE");
-            } else {
-                fields->loadingSearchLabel->setString("WAITING FOR SEARCH PROGRESS");
-            }
-        }
-        if (fields->loadingProgress) {
-            fields->loadingProgress->setString(
-                fmt::format("ACTIVE STATES: {}  |  ANCHOR: {}  |  DEEPEST TICK: {}",
-                            activeStates, anchorTick, deepestTick).c_str()
-            );
-        }
+        fields->loadingLevelLabel->setString(fmt::format(
+            "AI READINESS-{}%",
+            static_cast<int>(std::lround(readinessFraction * 100.0))
+        ).c_str());
+        fields->loadingSearchLabel->setString(fmt::format(
+            "LOADING LEVEL-{}%",
+            static_cast<int>(std::lround(loadingFraction * 100.0))
+        ).c_str());
 
-        if (fields->loadingLevelTrack && fields->loadingLevelFill) {
-            fields->loadingLevelFill->setContentSize({
-                fields->loadingLevelTrack->getContentSize().width *
-                    static_cast<float>(shownLevelFraction),
-                fields->loadingLevelTrack->getContentSize().height
+        const auto updateFill = [](CCLayerColor* fill, CCLayerColor* interior,
+                                   double fraction) {
+            if (!fill || !interior) return;
+            const auto size = interior->getContentSize();
+            fill->setContentSize({
+                std::max(0.0f, size.width * static_cast<float>(fraction)),
+                size.height
             });
-        }
-        if (fields->loadingSearchTrack && fields->loadingSearchFill) {
-            fields->loadingSearchFill->setContentSize({
-                fields->loadingSearchTrack->getContentSize().width *
-                    static_cast<float>(shownSearchFraction),
-                fields->loadingSearchTrack->getContentSize().height
-            });
-        }
+            fill->setVisible(fraction > 0.0);
+        };
+        updateFill(fields->loadingLevelFill, fields->loadingPanel,
+                   readinessFraction);
+        updateFill(fields->loadingSearchFill, fields->loadingAccent,
+                   loadingFraction);
     }
 
     void updateNativeLoadingTimer() {
@@ -1912,11 +1779,11 @@ private:
         else if (!autogd::g_batchScan.active && p1::g_started &&
                  p1::g_cfg.dpSolve && !p1::g_sessionOver) {
             if (p1::g_dpShowSolution) state = "PLAYING";
-            else if (p1::dpsolve::jobInFlight()) state = "SEARCHING";
+            else if (p1::dpsolve::jobInFlight()) state = "LOADING";
             else state = "VERIFYING";
         }
         else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
-            state = "SEARCHING";
+            state = "LOADING";
         else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
             state = fields->replayStarted ? "PLAYING" : "READY";
         else if (solverStatus == autogd::GDsolverRoute::Status::Idle &&
