@@ -1,3 +1,10 @@
+# AutoGD Test branch — Loading Level throughput
+
+- Added adaptive DP parallelism for the classic-level solver: keep the original 8-thread setting on systems with 10 or fewer logical processors, and use up to 12 total solver threads on higher-core-count systems while leaving two logical processors available for Geometry Dash and the OS.
+- Kept the DP state precision, input grid, cap ladder, frontier cap, level horizon, route verification, and repair logic unchanged.
+- The loading bar continues to show actual DP tick progress; its percentage is not artificially accelerated.
+- Added a log entry showing the selected DP thread count for performance comparisons.
+
 # AutoGD1.0_release
 
 - Reworked the loading screen to match the supplied black-and-white layout and Geometry Dash font.
