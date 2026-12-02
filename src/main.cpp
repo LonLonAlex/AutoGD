@@ -200,14 +200,25 @@ bool g_nativeOverlayPending = false;
 PlayLayer* g_searchFreezeLayer = nullptr;
 
 void releaseReplayButtons(GJBaseGameLayer* layer) {
+    // Only release inputs that AutoGD actually held during replay. Sending
+    // synthetic button-up events every frame while AI is disabled interrupts
+    // ordinary player input (especially long holds).
+    const bool releasePlayer1Jump = g_replayButtonHeld;
+    const bool releasePlayer2Jump = g_replayButtonHeld2;
+    const bool releaseLeft = g_replayLeftHeld;
+    const bool releaseRight = g_replayRightHeld;
+
     g_replayActive = false;
-    if (!layer) return;
-    g_replayInjecting = true;
-    for (int button = 1; button <= 3; ++button) {
-        layer->handleButton(false, button, true);
-        layer->handleButton(false, button, false);
+    if (layer && (releasePlayer1Jump || releasePlayer2Jump ||
+                  releaseLeft || releaseRight)) {
+        g_replayInjecting = true;
+        if (releasePlayer1Jump) layer->handleButton(false, 1, true);
+        if (releasePlayer2Jump) layer->handleButton(false, 1, false);
+        if (releaseLeft) layer->handleButton(false, 2, true);
+        if (releaseRight) layer->handleButton(false, 3, true);
+        g_replayInjecting = false;
     }
-    g_replayInjecting = false;
+
     g_replayButtonHeld = false;
     g_replayButtonHeld2 = false;
     g_replayLeftHeld = false;
