@@ -39,7 +39,14 @@ if (MSVC)
     endforeach()
 else()
     foreach(target gdsolver_dpcore gdsolver_dpcore2)
-        target_compile_options(${target} PRIVATE -O2)
+        if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            # Test-only tuning for the user's i7-6700 (Skylake): enable AVX2/BMI2-class
+            # instructions while keeping the solver's conservative O2 optimization and
+            # disabling FP contraction so route calculations keep their operation order.
+            target_compile_options(${target} PRIVATE -O2 -march=skylake -ffp-contract=off)
+        else()
+            target_compile_options(${target} PRIVATE -O2)
+        endif()
     endforeach()
 endif()
 
