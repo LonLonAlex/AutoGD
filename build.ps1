@@ -170,7 +170,7 @@ catch {
     Write-Host ''
     Write-Host "[AutoGD] ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host 'Исходники проекта не удалялись и не заменялись.' -ForegroundColor Yellow
-    Write-Host 'Открой README_RU.md: там описаны зависимости и установка.' -ForegroundColor Yellow
+    Write-Host 'Проверь вывод сборки или запусти ручную сборку через GitHub Actions.' -ForegroundColor Yellow
     $global:LASTEXITCODE = 1
 }
 
