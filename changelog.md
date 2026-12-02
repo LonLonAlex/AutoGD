@@ -1,4 +1,4 @@
-# AutoGD Test branch — Geode settings and compact HUD
+# AutoGD 1.0.0 — Geode settings and compact HUD
 
 - Moved the AI on/off switch into the standard Geode mod settings.
 - Removed the custom OptionsLayer settings popup; the in-game HUD now shows only AI state and level progress.
