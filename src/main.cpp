@@ -1586,9 +1586,9 @@ private:
             (++fields->statusCounter % 8) != 0)
             return;
 
-        const double levelPercent = std::clamp(
-            static_cast<double>(getCurrentPercent()), 0.0, 100.0
-        );
+        const double levelPercent = m_player1
+            ? std::clamp(static_cast<double>(getCurrentPercent()), 0.0, 100.0)
+            : 0.0;
         fields->status->setString(fmt::format(
             "AI {} | LEVEL {:.1f}%",
             autogd::autoPlayEnabled() ? "ON" : "OFF",
