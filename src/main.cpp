@@ -34,6 +34,7 @@
 #include <chrono>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -54,6 +55,8 @@ $on_mod(Loaded) {
 }
 
 namespace autogd {
+
+constexpr char const* kVersion = "AutoGD1.0_release";
 
 GDsolverRoute g_route;
 PlatformerRoute g_platformerRoute;
@@ -104,6 +107,31 @@ bool g_replayRightHeld = false;
 std::size_t g_replayInputIndex = 0;
 long long g_replayTick = 0;
 std::string g_lastFailureReason;
+
+std::string wrapStatusText(const std::string& source, std::size_t lineWidth) {
+    std::istringstream words(source);
+    std::string word;
+    std::string line;
+    std::string result;
+
+    while (words >> word) {
+        if (line.empty()) {
+            line = word;
+        } else if (line.size() + 1 + word.size() <= lineWidth) {
+            line += " " + word;
+        } else {
+            if (!result.empty()) result += '\n';
+            result += line;
+            line = word;
+        }
+    }
+
+    if (!line.empty()) {
+        if (!result.empty()) result += '\n';
+        result += line;
+    }
+    return result;
+}
 
 struct OfficialLevelEntry {
     int id;
