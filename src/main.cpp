@@ -393,7 +393,7 @@ void armNativeGDsolverSolve(GJGameLevel* level) {
     p1::g_uiSecSolve = true;
     p1::g_uiSearch = p1::UI_SEARCH_DP;
     p1::g_uiArmedLevel = level;
-    log::info("AutoGD: armed original GDsolver repair session for level {}", level->m_levelID.value());
+    log::info("AutoGD: armed original GDsolver repair session for level {} with {} DP threads", level->m_levelID.value(), p1::dpsolve::kThreads);
 }
 
 bool nativeGDsolverSessionActive() {
