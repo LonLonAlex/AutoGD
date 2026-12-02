@@ -97,6 +97,35 @@ file(WRITE
     "${GDSOLVER_NOTIFY_PATCHED}"
 )
 
+# Increase DP throughput only when the host has spare logical processors.
+# Keep the original minimum of 8 total threads on smaller PCs, use at most
+# 12 on larger PCs, and leave two logical processors for Geometry Dash/OS.
+# Search precision, caps, horizons, and the solver's route logic stay unchanged.
+file(READ "${GDSOLVER_MOD_DIR}/repair.hpp" GDSOLVER_REPAIR_SOURCE)
+set(GDSOLVER_THREADS_REPLACEMENT [=[
+inline const std::string kThreads = [] {
+    const unsigned int hardwareThreads = std::thread::hardware_concurrency();
+    if (hardwareThreads <= 10) return std::string("8");
+    const unsigned int availableThreads = hardwareThreads - 2;
+    const unsigned int solverThreads =
+        availableThreads < 12 ? availableThreads : 12;
+    return std::to_string(solverThreads);
+}();
+]=])
+string(REPLACE
+    "constexpr const char* kThreads = \"8\";"
+    "${GDSOLVER_THREADS_REPLACEMENT}"
+    GDSOLVER_REPAIR_PATCHED
+    "${GDSOLVER_REPAIR_SOURCE}"
+)
+if (GDSOLVER_REPAIR_PATCHED STREQUAL GDSOLVER_REPAIR_SOURCE)
+    message(FATAL_ERROR "Could not install adaptive DP thread count")
+endif()
+file(WRITE
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/mod/repair.hpp"
+    "${GDSOLVER_REPAIR_PATCHED}"
+)
+
 # Native game/search hooks only. Not included:
 #   hooks_menu.cpp      - GDsolver menu and autorun UI
 #   hooks_playmenu.cpp  - GDsolver Play/Solve/Replay menus
