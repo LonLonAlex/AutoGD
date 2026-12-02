@@ -1,5 +1,4 @@
 #include <Geode/Geode.hpp>
-#include <Geode/binding/ButtonSprite.hpp>
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GameManager.hpp>
@@ -18,10 +17,8 @@
 #include <Geode/binding/RotateGameplayGameObject.hpp>
 #include <Geode/binding/GameOptionsTrigger.hpp>
 #include <Geode/binding/CameraTriggerGameObject.hpp>
-#include <Geode/modify/OptionsLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/ui/Popup.hpp>
 
 #include "GDsolverRoute.hpp"
 #include "GDsolverExport.hpp"
@@ -37,15 +34,21 @@
 #include <chrono>
 #include <fstream>
 #include <iomanip>
-#include <sstream>
 #include <string>
 #include <utility>
 
 using namespace geode::prelude;
 
-namespace autogd {
+$on_mod(Loaded) {
+    auto* mod = Mod::get();
+    if (!mod->getSavedValue<bool>("ai-setting-migrated", false)) {
+        const bool previousValue = mod->getSavedValue<bool>("auto-play", true);
+        mod->setSettingValue<bool>("ai-enabled", previousValue);
+        mod->setSavedValue<bool>("ai-setting-migrated", true);
+    }
+}
 
-constexpr char const* kVersion = "AutoGD1.0_release";
+namespace autogd {
 
 GDsolverRoute g_route;
 PlatformerRoute g_platformerRoute;
@@ -318,42 +321,13 @@ bool startOfficialBatchScan() {
     g_batchScan.report.flush();
     g_batchScan.active = true;
     g_searchFreezeRequested = true;
-    Mod::get()->setSavedValue<bool>("auto-play", true);
+    Mod::get()->setSettingValue<bool>("ai-enabled", true);
     launchBatchLevel();
     return true;
 }
 
-std::string wrapStatusText(const std::string& source, std::size_t lineWidth) {
-    std::istringstream words(source);
-    std::string word;
-    std::string line;
-    std::string result;
-
-    while (words >> word) {
-        if (line.empty()) {
-            line = word;
-        } else if (line.size() + 1 + word.size() <= lineWidth) {
-            line += " " + word;
-        } else {
-            if (!result.empty()) result += '\n';
-            result += line;
-            line = word;
-        }
-    }
-
-    if (!line.empty()) {
-        if (!result.empty()) result += '\n';
-        result += line;
-    }
-    return result;
-}
-
 bool autoPlayEnabled() {
-    return Mod::get()->getSavedValue<bool>("auto-play", true);
-}
-
-bool showStatusEnabled() {
-    return Mod::get()->getSavedValue<bool>("show-status", true);
+    return Mod::get()->getSettingValue<bool>("ai-enabled");
 }
 
 // Arm GDsolver's original session before PlayLayer::init runs. This calls the
@@ -795,154 +769,6 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
             return;
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
-    }
-};
-
-class AutoGDLevelsPopup : public Popup {
-protected:
-    CCLabelBMFont* m_statsLabel = nullptr;
-
-    CCMenuItemToggler* addToggle(
-        char const* label,
-        char const* key,
-        bool defaultValue,
-        float y
-    ) {
-        auto toggle = CCMenuItemToggler::createWithStandardSprites(
-            this, menu_selector(AutoGDLevelsPopup::onToggle), 0.7f
-        );
-        if (!toggle) return nullptr;
-
-        toggle->setUserObject(CCString::create(key));
-        toggle->toggle(Mod::get()->getSavedValue<bool>(key, defaultValue));
-        toggle->setPosition({62.0f, y});
-        m_buttonMenu->addChild(toggle);
-
-        auto text = CCLabelBMFont::create(label, "bigFont.fnt");
-        text->setAnchorPoint({0.0f, 0.5f});
-        text->setScale(0.52f);
-        text->setPosition({84.0f, y});
-        m_mainLayer->addChild(text);
-        return toggle;
-    }
-
-    bool init() {
-        if (!Popup::init(370.0f, 245.0f)) return false;
-
-        this->setTitle("AutoGDLevels");
-        this->setKeypadEnabled(true);
-
-        auto description = CCLabelBMFont::create(
-            autogd::kVersion,
-            "chatFont.fnt"
-        );
-        description->setScale(0.55f);
-        description->setPosition({185.0f, 195.0f});
-        m_mainLayer->addChild(description);
-
-        this->addToggle("Autopilot", "auto-play", true, 150.0f);
-        this->addToggle("Show in-game stats", "show-status", true, 108.0f);
-
-        m_statsLabel = CCLabelBMFont::create("", "chatFont.fnt");
-        m_statsLabel->setScale(0.36f);
-        m_statsLabel->setAnchorPoint({0.0f, 0.5f});
-        m_statsLabel->setPosition({18.0f, 20.0f});
-        m_mainLayer->addChild(m_statsLabel);
-        this->refreshStats();
-        return true;
-    }
-
-    void onToggle(CCObject* sender) {
-        auto* toggle = static_cast<CCMenuItemToggler*>(sender);
-        auto* keyObject = static_cast<CCString*>(toggle->getUserObject());
-        if (!keyObject) return;
-
-        const std::string key = keyObject->getCString();
-        const bool current = Mod::get()->getSavedValue<bool>(key, true);
-        Mod::get()->setSavedValue<bool>(key, !current);
-        this->refreshStats();
-    }
-
-    void refreshStats() {
-        if (!m_statsLabel) return;
-
-        const auto status = autogd::activeRouteStatus();
-        const char* statusText =
-            status == autogd::GDsolverRoute::Status::Searching ? "LOADING" :
-            status == autogd::GDsolverRoute::Status::Ready ? "READY" :
-            status == autogd::GDsolverRoute::Status::Failed ? "NO ROUTE" :
-            autogd::g_lastFailureReason.empty() ? "IDLE" : "UNAVAILABLE";
-
-        const std::string detail =
-            autogd::wrapStatusText(autogd::g_lastFailureReason, 42);
-        m_statsLabel->setString(fmt::format(
-            "Status: {} | Inputs: {}{}",
-            statusText,
-            autogd::activeRouteEdges().size(),
-            detail.empty() ? "" : fmt::format("\n{}", detail)
-        ).c_str());
-    }
-
-public:
-    static AutoGDLevelsPopup* create() {
-        auto ret = new AutoGDLevelsPopup();
-        if (ret->init()) {
-            ret->autorelease();
-            return ret;
-        }
-        delete ret;
-        return nullptr;
-    }
-};
-
-// Add exactly one AutoGD entry to Geometry Dash's OptionsLayer.
-class $modify(AutoGDOptionsLayer, OptionsLayer) {
-    static void onModify(auto& self) {
-        std::ignore = self.setHookPriority("OptionsLayer::customSetup", Priority::LatePost);
-    }
-
-    void customSetup() {
-        OptionsLayer::customSetup();
-
-        CCMenu* optionsMenu = nullptr;
-        unsigned int largestMenu = 0;
-        for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
-            auto* candidate = typeinfo_cast<CCMenu*>(child);
-            if (!candidate) continue;
-            const auto count = candidate->getChildrenCount();
-            if (count > largestMenu) {
-                largestMenu = count;
-                optionsMenu = candidate;
-            }
-        }
-
-        if (!optionsMenu || largestMenu < 4) return;
-        if (m_mainLayer->getChildByID("autogd-levels-menu")) return;
-
-        auto* sprite = ButtonSprite::create(
-            "AutoGDLevels", 145, true, "goldFont.fnt", "GJ_button_01.png", 28, 0.55f
-        );
-        if (!sprite) return;
-
-        auto* button = CCMenuItemSpriteExtra::create(
-            sprite, this, menu_selector(AutoGDOptionsLayer::onAutoGDLevels)
-        );
-        if (!button) return;
-        button->setID("autogd-levels-button");
-        button->setPosition(CCPointZero);
-
-        auto* autoGDMenu = CCMenu::create();
-        if (!autoGDMenu) return;
-        autoGDMenu->setID("autogd-levels-menu");
-        autoGDMenu->addChild(button);
-
-        const auto winSize = CCDirector::sharedDirector()->getWinSize();
-        autoGDMenu->setPosition({winSize.width * 0.5f, winSize.height * 0.5f - 42.0f});
-        m_mainLayer->addChild(autoGDMenu, 100);
-    }
-
-    void onAutoGDLevels(CCObject*) {
-        AutoGDLevelsPopup::create()->show();
     }
 };
 
@@ -1465,7 +1291,7 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create(autogd::kVersion, "chatFont.fnt");
+        auto* label = CCLabelBMFont::create("AI ON", "bigFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
@@ -1518,17 +1344,17 @@ private:
             };
 
             fields->loadingHeading = makeLabel(
-                "AUTOGDV1.0AI", 1.28f,
+                "AI ON", 1.28f,
                 {winSize.width * 0.5f, winSize.height * 0.90f},
                 "autogd-release-title"
             );
             fields->loadingLevelLabel = makeLabel(
-                "AI READINESS-0%", 1.02f,
+                "LEVEL 0%", 1.02f,
                 {winSize.width * 0.5f, winSize.height * 0.64f},
                 "autogd-ai-readiness"
             );
             fields->loadingSearchLabel = makeLabel(
-                "LOADING LEVEL-0%", 1.02f,
+                "SEARCH 0%", 1.02f,
                 {winSize.width * 0.5f, winSize.height * 0.43f},
                 "autogd-loading-level"
             );
@@ -1611,11 +1437,11 @@ private:
         show(fields->loadingSearchLabel);
 
         if (fields->loadingHeading)
-            fields->loadingHeading->setString("AUTOGDV1.0AI");
+            fields->loadingHeading->setString("AI ON");
         if (fields->loadingLevelLabel)
-            fields->loadingLevelLabel->setString("AI READINESS-0%");
+            fields->loadingLevelLabel->setString("LEVEL 0%");
         if (fields->loadingSearchLabel)
-            fields->loadingSearchLabel->setString("LOADING LEVEL-0%");
+            fields->loadingSearchLabel->setString("SEARCH 0%");
         if (fields->loadingLevelFill && fields->loadingPanel) {
             fields->loadingLevelFill->setContentSize({
                 1.0f, fields->loadingPanel->getContentSize().height
@@ -1649,7 +1475,7 @@ private:
         hide(fields->loadingLevelLabel);
         hide(fields->loadingSearchLabel);
         if (fields->status)
-            fields->status->setVisible(autogd::showStatusEnabled());
+            fields->status->setVisible(true);
     }
 
     void updateSearchScreen(bool nativeSession) {
@@ -1719,11 +1545,11 @@ private:
         loadingFraction = clampFraction(loadingFraction);
 
         fields->loadingLevelLabel->setString(fmt::format(
-            "AI READINESS-{}%",
+            "LEVEL {}%",
             static_cast<int>(std::lround(readinessFraction * 100.0))
         ).c_str());
         fields->loadingSearchLabel->setString(fmt::format(
-            "LOADING LEVEL-{}%",
+            "SEARCH {}%",
             static_cast<int>(std::lround(loadingFraction * 100.0))
         ).c_str());
 
@@ -1755,58 +1581,18 @@ private:
         auto* fields = m_fields.self();
         if (!fields->status) return;
 
-        if (autogd::g_isPlatformerLevel) {
-            fields->status->setString("Platformer is being developed");
-            fields->status->setVisible(true);
+        fields->status->setVisible(!fields->loadingScreenVisible);
+        if (fields->loadingScreenVisible ||
+            (++fields->statusCounter % 8) != 0)
             return;
-        }
 
-        const bool enabled = autogd::autoPlayEnabled();
-        const bool show = autogd::showStatusEnabled();
-        fields->status->setVisible(show && !fields->loadingScreenVisible);
-        if (!show || (++fields->statusCounter % 12) != 0) return;
-
-        const auto solverStatus = autogd::activeRouteStatus();
-        const char* state = "IDLE";
-        if (!enabled) state = "OFF";
-        else if (fields->replayCompleted) state = "COMPLETE";
-        else if (fields->planFailedInGame) state = "FAILED";
-        else if (fields->failureReported) state = "UNAVAILABLE";
-        else if (autogd::g_batchScan.active && autogd::g_batchScan.advancePending)
-            state = "SWITCHING";
-        else if (!m_player1) state = "WAIT_PLAYER";
-        else if (!m_objects) state = "WAIT_OBJECTS";
-        else if (!autogd::g_batchScan.active && p1::g_started &&
-                 p1::g_cfg.dpSolve && !p1::g_sessionOver) {
-            if (p1::g_dpShowSolution) state = "PLAYING";
-            else if (p1::dpsolve::jobInFlight()) state = "LOADING";
-            else state = "VERIFYING";
-        }
-        else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
-            state = "LOADING";
-        else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
-            state = fields->replayStarted ? "PLAYING" : "READY";
-        else if (solverStatus == autogd::GDsolverRoute::Status::Idle &&
-                 fields->searchStarted)
-            state = "RECOVERING";
-
-        std::string detail;
-        if (fields->failureReported || fields->planFailedInGame)
-            detail = autogd::wrapStatusText(fields->failureReason, 42);
-
-        const auto batchPrefix = autogd::g_batchScan.active
-            ? fmt::format("SCAN {}/{} {} | ",
-                autogd::g_batchScan.index + 1,
-                autogd::kOfficialLevelCount,
-                autogd::kOfficialLevels[autogd::g_batchScan.index].name)
-            : std::string{};
+        const double levelPercent = std::clamp(
+            static_cast<double>(getCurrentPercent()), 0.0, 100.0
+        );
         fields->status->setString(fmt::format(
-            "{}{}: {} | {}{}",
-            batchPrefix,
-            autogd::kVersion,
-            enabled ? "ON" : "OFF",
-            state,
-            detail.empty() ? "" : fmt::format("\n{}", detail)
+            "AI {} | LEVEL {:.1f}%",
+            autogd::autoPlayEnabled() ? "ON" : "OFF",
+            levelPercent
         ).c_str());
     }
 };
