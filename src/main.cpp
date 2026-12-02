@@ -1300,14 +1300,13 @@ private:
         auto* fields = m_fields.self();
         if (fields->status) return;
 
-        auto* label = CCLabelBMFont::create("AI ON", "bigFont.fnt");
+        auto* label = CCLabelBMFont::create(autogd::kVersion, "chatFont.fnt");
         if (!label) return;
 
         const auto winSize = CCDirector::sharedDirector()->getWinSize();
         label->setAnchorPoint({0.0f, 1.0f});
         label->setScale(0.40f);
         label->setPosition({12.0f, winSize.height - 12.0f});
-        label->setVisible(autogd::showStatsEnabled());
         label->setZOrder(10000);
         this->addChild(label);
         fields->status = label;
@@ -1354,17 +1353,17 @@ private:
             };
 
             fields->loadingHeading = makeLabel(
-                "AI ON", 1.28f,
+                "AUTOGDV1.0AI", 1.28f,
                 {winSize.width * 0.5f, winSize.height * 0.90f},
                 "autogd-release-title"
             );
             fields->loadingLevelLabel = makeLabel(
-                "LEVEL 0%", 1.02f,
+                "AI READINESS-0%", 1.02f,
                 {winSize.width * 0.5f, winSize.height * 0.64f},
                 "autogd-ai-readiness"
             );
             fields->loadingSearchLabel = makeLabel(
-                "SEARCH 0%", 1.02f,
+                "LOADING LEVEL-0%", 1.02f,
                 {winSize.width * 0.5f, winSize.height * 0.43f},
                 "autogd-loading-level"
             );
@@ -1447,11 +1446,11 @@ private:
         show(fields->loadingSearchLabel);
 
         if (fields->loadingHeading)
-            fields->loadingHeading->setString("AI ON");
+            fields->loadingHeading->setString("AUTOGDV1.0AI");
         if (fields->loadingLevelLabel)
-            fields->loadingLevelLabel->setString("LEVEL 0%");
+            fields->loadingLevelLabel->setString("AI READINESS-0%");
         if (fields->loadingSearchLabel)
-            fields->loadingSearchLabel->setString("SEARCH 0%");
+            fields->loadingSearchLabel->setString("LOADING LEVEL-0%");
         if (fields->loadingLevelFill && fields->loadingPanel) {
             fields->loadingLevelFill->setContentSize({
                 1.0f, fields->loadingPanel->getContentSize().height
@@ -1555,11 +1554,11 @@ private:
         loadingFraction = clampFraction(loadingFraction);
 
         fields->loadingLevelLabel->setString(fmt::format(
-            "LEVEL {}%",
+            "AI READINESS-{}%",
             static_cast<int>(std::lround(readinessFraction * 100.0))
         ).c_str());
         fields->loadingSearchLabel->setString(fmt::format(
-            "SEARCH {}%",
+            "LOADING LEVEL-{}%",
             static_cast<int>(std::lround(loadingFraction * 100.0))
         ).c_str());
 
@@ -1591,20 +1590,58 @@ private:
         auto* fields = m_fields.self();
         if (!fields->status) return;
 
-        fields->status->setVisible(
-            autogd::showStatsEnabled() && !fields->loadingScreenVisible
-        );
-        if (!autogd::showStatsEnabled() || fields->loadingScreenVisible ||
-            (++fields->statusCounter % 8) != 0)
+        if (autogd::g_isPlatformerLevel) {
+            fields->status->setString("Platformer is being developed");
+            fields->status->setVisible(true);
             return;
+        }
 
-        const double levelPercent = m_player1
-            ? std::clamp(static_cast<double>(getCurrentPercent()), 0.0, 100.0)
-            : 0.0;
+        const bool enabled = autogd::autoPlayEnabled();
+        const bool show = autogd::showStatsEnabled();
+        fields->status->setVisible(show && !fields->loadingScreenVisible);
+        if (!show || (++fields->statusCounter % 12) != 0) return;
+
+        const auto solverStatus = autogd::activeRouteStatus();
+        const char* state = "IDLE";
+        if (!enabled) state = "OFF";
+        else if (fields->replayCompleted) state = "COMPLETE";
+        else if (fields->planFailedInGame) state = "FAILED";
+        else if (fields->failureReported) state = "UNAVAILABLE";
+        else if (autogd::g_batchScan.active && autogd::g_batchScan.advancePending)
+            state = "SWITCHING";
+        else if (!m_player1) state = "WAIT_PLAYER";
+        else if (!m_objects) state = "WAIT_OBJECTS";
+        else if (!autogd::g_batchScan.active && p1::g_started &&
+                 p1::g_cfg.dpSolve && !p1::g_sessionOver) {
+            if (p1::g_dpShowSolution) state = "PLAYING";
+            else if (p1::dpsolve::jobInFlight()) state = "LOADING";
+            else state = "VERIFYING";
+        }
+        else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
+            state = "LOADING";
+        else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
+            state = fields->replayStarted ? "PLAYING" : "READY";
+        else if (solverStatus == autogd::GDsolverRoute::Status::Idle &&
+                 fields->searchStarted)
+            state = "RECOVERING";
+
+        std::string detail;
+        if (fields->failureReported || fields->planFailedInGame)
+            detail = autogd::wrapStatusText(fields->failureReason, 42);
+
+        const auto batchPrefix = autogd::g_batchScan.active
+            ? fmt::format("SCAN {}/{} {} | ",
+                autogd::g_batchScan.index + 1,
+                autogd::kOfficialLevelCount,
+                autogd::kOfficialLevels[autogd::g_batchScan.index].name)
+            : std::string{};
         fields->status->setString(fmt::format(
-            "AI {} | LEVEL {:.1f}%",
-            autogd::autoPlayEnabled() ? "ON" : "OFF",
-            levelPercent
+            "{}{}: {} | {}{}",
+            batchPrefix,
+            autogd::kVersion,
+            enabled ? "ON" : "OFF",
+            state,
+            detail.empty() ? "" : fmt::format("\n{}", detail)
         ).c_str());
     }
 };
