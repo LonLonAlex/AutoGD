@@ -23,6 +23,11 @@
       "type": "bool",
       "name": "AI",
       "default": true
+    },
+    "show-stats": {
+      "type": "bool",
+      "name": "Show stats",
+      "default": true
     }
   }
 }
