@@ -1,3 +1,10 @@
+# AutoGD 1.0.0 — Geode settings and compact HUD
+
+- Moved the AI on/off switch into the standard Geode mod settings.
+- Removed the custom OptionsLayer settings popup; the in-game HUD now shows only AI state and level progress.
+- Simplified the search screen to AI ON, LEVEL progress, and SEARCH progress, using the Geometry Dash big font.
+- Kept the existing classic-level GDsolver search and playback path unchanged.
+
 # AutoGD Test branch — Loading Level throughput
 
 - Added adaptive DP parallelism for the classic-level solver: keep the original 8-thread setting on systems with 10 or fewer logical processors, and use up to 12 total solver threads on higher-core-count systems while leaving two logical processors available for Geometry Dash and the OS.

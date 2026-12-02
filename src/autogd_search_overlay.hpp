@@ -121,15 +121,15 @@ inline void update(cocos2d::CCNode* gameLayer) {
         // Layout proportions match the supplied 16:9 reference image.
         const float centerX = winSize.width * 0.5f;
         makeLabel(
-            root, "autogd-release-title", "AUTOGDV1.0AI", 1.35f,
+            root, "autogd-release-title", "AI ON", 1.35f,
             {centerX, winSize.height * 0.885f}
         );
         makeLabel(
-            root, "autogd-ai-readiness", "AI READINESS-0%", 1.08f,
+            root, "autogd-ai-readiness", "LEVEL 0%", 1.08f,
             {centerX, winSize.height * 0.575f}
         );
         makeLabel(
-            root, "autogd-loading-level", "LOADING LEVEL-0%", 1.08f,
+            root, "autogd-loading-level", "SEARCH 0%", 1.08f,
             {centerX, winSize.height * 0.322f}
         );
 
@@ -181,14 +181,14 @@ inline void update(cocos2d::CCNode* gameLayer) {
 
     if (auto* readiness = label(root, "autogd-ai-readiness")) {
         const auto text = fmt::format(
-            "AI READINESS-{}%",
+            "LEVEL {}%",
             static_cast<int>(std::lround(readinessFraction * 100.0))
         );
         readiness->setString(text.c_str());
     }
     if (auto* loading = label(root, "autogd-loading-level")) {
         const auto text = fmt::format(
-            "LOADING LEVEL-{}%",
+            "SEARCH {}%",
             static_cast<int>(std::lround(loadingFraction * 100.0))
         );
         loading->setString(text.c_str());
