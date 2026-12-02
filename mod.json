@@ -17,5 +17,12 @@
     "files": [
       "resources/GDsolver-LICENSE.txt"
     ]
+  },
+  "settings": {
+    "ai-enabled": {
+      "type": "bool",
+      "name": "AI",
+      "default": true
+    }
   }
 }
