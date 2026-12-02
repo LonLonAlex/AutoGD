@@ -42,9 +42,14 @@ using namespace geode::prelude;
 $on_mod(Loaded) {
     auto* mod = Mod::get();
     if (!mod->getSavedValue<bool>("ai-setting-migrated", false)) {
-        const bool previousValue = mod->getSavedValue<bool>("auto-play", true);
-        mod->setSettingValue<bool>("ai-enabled", previousValue);
+        const bool previousAI = mod->getSavedValue<bool>("auto-play", true);
+        mod->setSettingValue<bool>("ai-enabled", previousAI);
         mod->setSavedValue<bool>("ai-setting-migrated", true);
+    }
+    if (!mod->getSavedValue<bool>("stats-setting-migrated", false)) {
+        const bool previousStats = mod->getSavedValue<bool>("show-status", true);
+        mod->setSettingValue<bool>("show-stats", previousStats);
+        mod->setSavedValue<bool>("stats-setting-migrated", true);
     }
 }
 
@@ -328,6 +333,10 @@ bool startOfficialBatchScan() {
 
 bool autoPlayEnabled() {
     return Mod::get()->getSettingValue<bool>("ai-enabled");
+}
+
+bool showStatsEnabled() {
+    return Mod::get()->getSettingValue<bool>("show-stats");
 }
 
 // Arm GDsolver's original session before PlayLayer::init runs. This calls the
@@ -1298,6 +1307,7 @@ private:
         label->setAnchorPoint({0.0f, 1.0f});
         label->setScale(0.40f);
         label->setPosition({12.0f, winSize.height - 12.0f});
+        label->setVisible(autogd::showStatsEnabled());
         label->setZOrder(10000);
         this->addChild(label);
         fields->status = label;
@@ -1475,7 +1485,7 @@ private:
         hide(fields->loadingLevelLabel);
         hide(fields->loadingSearchLabel);
         if (fields->status)
-            fields->status->setVisible(true);
+            fields->status->setVisible(autogd::showStatsEnabled());
     }
 
     void updateSearchScreen(bool nativeSession) {
@@ -1581,8 +1591,10 @@ private:
         auto* fields = m_fields.self();
         if (!fields->status) return;
 
-        fields->status->setVisible(!fields->loadingScreenVisible);
-        if (fields->loadingScreenVisible ||
+        fields->status->setVisible(
+            autogd::showStatsEnabled() && !fields->loadingScreenVisible
+        );
+        if (!autogd::showStatsEnabled() || fields->loadingScreenVisible ||
             (++fields->statusCounter % 8) != 0)
             return;
 
