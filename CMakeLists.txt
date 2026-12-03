@@ -156,7 +156,7 @@ file(WRITE
 file(READ "${GDSOLVER_MOD_DIR}/config.hpp" GDSOLVER_CONFIG_SOURCE)
 string(REPLACE
     "inline bool g_started = false;"
-    "inline bool g_started = false;\\ninline bool finalSolutionShowing();"
+    "inline bool g_started = false;\ninline bool finalSolutionShowing();"
     GDSOLVER_CONFIG_WITH_SHOWING_DECL
     "${GDSOLVER_CONFIG_SOURCE}"
 )
@@ -183,7 +183,7 @@ if (GDSOLVER_CONFIG_WITH_SAVE_GATE STREQUAL GDSOLVER_CONFIG_WITH_PROGRESS_GATE)
 endif()
 string(REPLACE
     "inline bool g_dpShowSolution = false;"
-    "inline bool g_dpShowSolution = false;\\ninline bool finalSolutionShowing() { return g_dpShowSolution; }"
+    "inline bool g_dpShowSolution = false;\ninline bool finalSolutionShowing() { return g_dpShowSolution; }"
     GDSOLVER_CONFIG_PATCHED
     "${GDSOLVER_CONFIG_WITH_SAVE_GATE}"
 )
