@@ -133,6 +133,83 @@ file(WRITE
     "${GDSOLVER_REPAIR_PATCHED}"
 )
 
+# Brand the game window with AutoGD instead of exposing the upstream solver name.
+file(READ "${GDSOLVER_MOD_DIR}/trace_io.hpp" GDSOLVER_TRACE_IO_SOURCE)
+string(REPLACE
+    "std::string t = \"GDSOLVER \" + workerTag() + \" | \";"
+    "std::string t = \"Geometry DashAI\";"
+    GDSOLVER_TRACE_IO_PATCHED
+    "${GDSOLVER_TRACE_IO_SOURCE}"
+)
+if (GDSOLVER_TRACE_IO_PATCHED STREQUAL GDSOLVER_TRACE_IO_SOURCE)
+    message(FATAL_ERROR "Could not replace the GDSolver window title")
+endif()
+file(WRITE
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/mod/trace_io.hpp"
+    "${GDSOLVER_TRACE_IO_PATCHED}"
+)
+
+# The hidden verification pass must not earn a record. The final visible replay,
+# however, is the actual player-facing clear and must be recorded as a normal run.
+# Keep network requests blocked; only local level progress, rewards, stats and saves
+# are allowed during that final replay.
+file(READ "${GDSOLVER_MOD_DIR}/config.hpp" GDSOLVER_CONFIG_SOURCE)
+string(REPLACE
+    "inline bool g_started = false;"
+    "inline bool g_started = false;\\ninline bool finalSolutionShowing();"
+    GDSOLVER_CONFIG_WITH_SHOWING_DECL
+    "${GDSOLVER_CONFIG_SOURCE}"
+)
+if (GDSOLVER_CONFIG_WITH_SHOWING_DECL STREQUAL GDSOLVER_CONFIG_SOURCE)
+    message(FATAL_ERROR "Could not declare the final-solution recording predicate")
+endif()
+string(REPLACE
+    "inline bool progressBlockActive() { return recordsHeld() && g_cfg.progressBlock; }"
+    "inline bool progressBlockActive() { return recordsHeld() && g_cfg.progressBlock && !finalSolutionShowing(); }"
+    GDSOLVER_CONFIG_WITH_PROGRESS_GATE
+    "${GDSOLVER_CONFIG_WITH_SHOWING_DECL}"
+)
+if (GDSOLVER_CONFIG_WITH_PROGRESS_GATE STREQUAL GDSOLVER_CONFIG_WITH_SHOWING_DECL)
+    message(FATAL_ERROR "Could not allow normal progress on the final replay")
+endif()
+string(REPLACE
+    "inline bool saveBlockActive() { return (sessionRunning() || g_quitDriving) && g_cfg.saveBlock; }"
+    "inline bool saveBlockActive() { return (sessionRunning() || g_quitDriving) && g_cfg.saveBlock && !finalSolutionShowing(); }"
+    GDSOLVER_CONFIG_WITH_SAVE_GATE
+    "${GDSOLVER_CONFIG_WITH_PROGRESS_GATE}"
+)
+if (GDSOLVER_CONFIG_WITH_SAVE_GATE STREQUAL GDSOLVER_CONFIG_WITH_PROGRESS_GATE)
+    message(FATAL_ERROR "Could not allow local saves on the final replay")
+endif()
+string(REPLACE
+    "inline bool g_dpShowSolution = false;"
+    "inline bool g_dpShowSolution = false;\\ninline bool finalSolutionShowing() { return g_dpShowSolution; }"
+    GDSOLVER_CONFIG_PATCHED
+    "${GDSOLVER_CONFIG_WITH_SAVE_GATE}"
+)
+if (GDSOLVER_CONFIG_PATCHED STREQUAL GDSOLVER_CONFIG_WITH_SAVE_GATE)
+    message(FATAL_ERROR "Could not define the final-solution recording predicate")
+endif()
+file(WRITE
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/mod/config.hpp"
+    "${GDSOLVER_CONFIG_PATCHED}"
+)
+
+file(READ "${GDSOLVER_MOD_DIR}/hooks_system.cpp" GDSOLVER_HOOKS_SYSTEM_SOURCE)
+string(REPLACE
+    "inline bool statBlockActive() { return recordsHeld(); }"
+    "inline bool statBlockActive() { return recordsHeld() && !finalSolutionShowing(); }"
+    GDSOLVER_HOOKS_SYSTEM_PATCHED
+    "${GDSOLVER_HOOKS_SYSTEM_SOURCE}"
+)
+if (GDSOLVER_HOOKS_SYSTEM_PATCHED STREQUAL GDSOLVER_HOOKS_SYSTEM_SOURCE)
+    message(FATAL_ERROR "Could not allow rewards and statistics on the final replay")
+endif()
+file(WRITE
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/hooks_system.cpp"
+    "${GDSOLVER_HOOKS_SYSTEM_PATCHED}"
+)
+
 # Native game/search hooks only. Not included:
 #   hooks_menu.cpp      - GDsolver menu and autorun UI
 #   hooks_playmenu.cpp  - GDsolver Play/Solve/Replay menus
@@ -150,7 +227,7 @@ set(GDSOLVER_MOD_SOURCES
     "${GDSOLVER_MOD_DIR}/hooks_player.cpp"
     "${GDSOLVER_MOD_DIR}/hooks_playlayer.cpp"
     "${GDSOLVER_MOD_DIR}/hooks_record_gate.cpp"
-    "${GDSOLVER_MOD_DIR}/hooks_system.cpp"
+    "${GDSOLVER_AUTOGD_PATCH_DIR}/hooks_system.cpp"
     "${GDSOLVER_MOD_DIR}/hooks_vtime.cpp"
 )
 
