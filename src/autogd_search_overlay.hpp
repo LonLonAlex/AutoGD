@@ -121,7 +121,7 @@ inline void update(cocos2d::CCNode* gameLayer) {
         // Layout proportions match the supplied 16:9 reference image.
         const float centerX = winSize.width * 0.5f;
         makeLabel(
-            root, "autogd-release-title", "AUTOGDV1.0AI", 1.35f,
+            root, "autogd-release-title", "AutoGDAI", 1.35f,
             {centerX, winSize.height * 0.885f}
         );
         makeLabel(

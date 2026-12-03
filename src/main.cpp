@@ -1392,7 +1392,7 @@ private:
             };
 
             fields->loadingHeading = makeLabel(
-                "AUTOGDV1.0AI", 1.28f,
+                "AutoGDAI", 1.28f,
                 {winSize.width * 0.5f, winSize.height * 0.90f},
                 "autogd-release-title"
             );
@@ -1485,7 +1485,7 @@ private:
         show(fields->loadingSearchLabel);
 
         if (fields->loadingHeading)
-            fields->loadingHeading->setString("AUTOGDV1.0AI");
+            fields->loadingHeading->setString("AutoGDAI");
         if (fields->loadingLevelLabel)
             fields->loadingLevelLabel->setString("AI READINESS-0%");
         if (fields->loadingSearchLabel)
