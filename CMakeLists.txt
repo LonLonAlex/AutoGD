@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(AutoGD VERSION 1.0.0)
+project(AutoGD VERSION 1.0.1)
 
 # Pin the exact upstream solver revision as a Git submodule. The build action
 # checks out submodules recursively before CMake is configured.

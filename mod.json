@@ -5,7 +5,7 @@
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "developer": "LonLonAlex",
   "description": "AutoGD uses GDsolver for classic levels. Platformer support is in development.",
   "tags": [

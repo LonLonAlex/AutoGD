@@ -56,7 +56,7 @@ $on_mod(Loaded) {
 
 namespace autogd {
 
-constexpr char const* kVersion = "AutoGD1.0_release";
+constexpr char const* kVersion = "AutoGD1.0.1_release";
 
 GDsolverRoute g_route;
 PlatformerRoute g_platformerRoute;
