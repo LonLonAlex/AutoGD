@@ -1,7 +1,8 @@
 {
   "geode": "6.0.0",
   "gd": {
-    "win": "2.2091"
+    "win": "2.2091",
+    "android": "2.2091"
   },
   "id": "autogd.autogd",
   "name": "AutoGD",
