@@ -227,21 +227,8 @@ inline void writeObjRectsTo(Out& rf, GJBaseGameLayer* l) {
     // (two custom levels).
     PlayLayer* const pl = geode::cast::typeinfo_cast<PlayLayer*>(l);
     GameObject* const anticheat = pl ? pl->m_anticheatSpike : nullptr;
-#if defined(__ANDROID__)
-    GameObject* const lastObject = l->m_objects->count() > 0
-        ? static_cast<GameObject*>(l->m_objects->objectAtIndex(l->m_objects->count() - 1))
-        : nullptr;
-#endif
     for (auto* obj : geode::cocos::CCArrayExt<GameObject*>(l->m_objects)) {
-#if defined(__ANDROID__)
-        const bool antiCheatFallback = obj && obj == lastObject
-            && obj->m_objectID == 8
-            && std::fabs(obj->getPositionX()) <= 0.01f
-            && std::fabs(obj->getPositionY() - 105.0f) <= 0.01f;
-        if (!obj || obj == anticheat || antiCheatFallback) continue;
-#else
         if (!obj || obj == anticheat) continue;
-#endif
         auto r = obj->getObjectRect();
         double sy0 = 0.0, sy1 = 0.0;
         int shz = 0, sdir = 0, sup = 0;
