@@ -111,12 +111,18 @@ file(WRITE
 file(READ "${GDSOLVER_MOD_DIR}/repair.hpp" GDSOLVER_REPAIR_SOURCE)
 set(GDSOLVER_THREADS_REPLACEMENT [=[
 inline const std::string kThreads = [] {
+#if defined(__ANDROID__)
+    // Keep CPU capacity available for Geometry Dash and Android's render loop.
+    // The Windows adaptive thread policy below remains unchanged.
+    return std::string("2");
+#else
     const unsigned int hardwareThreads = std::thread::hardware_concurrency();
     if (hardwareThreads <= 10) return std::string("8");
     const unsigned int availableThreads = hardwareThreads - 2;
     const unsigned int solverThreads =
         availableThreads < 12 ? availableThreads : 12;
     return std::to_string(solverThreads);
+#endif
 }();
 ]=])
 string(REPLACE
