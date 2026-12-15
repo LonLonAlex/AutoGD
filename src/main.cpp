@@ -20,14 +20,14 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 
-#include "GDsolverRoute.hpp"
-#include "GDsolverExport.hpp"
+#include "ClassicRoute.hpp"
+#include "LevelExport.hpp"
 #include "PlatformerSearch.hpp"
 
-// Original GDsolver in-game search and repair runtime; AutoGD keeps its own UI.
+// Original AutoGD in-game search and repair runtime; AutoGD keeps its own UI.
 #include "mod/fxcensus.hpp"
 #include "mod/repair.hpp"
-#include "mod/level_slice.hpp" // Core level-slice runtime; this is not GDsolver UI.
+#include "mod/level_slice.hpp" // Core level-slice runtime; this is not AutoGD UI.
 
 #include <algorithm>
 #include <cmath>
@@ -58,12 +58,12 @@ namespace autogd {
 
 constexpr char const* kVersion = "AutoGD1.0.1_release";
 
-GDsolverRoute g_route;
+ClassicRoute g_route;
 PlatformerRoute g_platformerRoute;
 bool g_usePlatformerRoute = false;
 bool g_isPlatformerLevel = false;
 
-GDsolverRoute::Status activeRouteStatus() {
+ClassicRoute::Status activeRouteStatus() {
     return g_usePlatformerRoute ? g_platformerRoute.status() : g_route.status();
 }
 
@@ -190,12 +190,12 @@ struct OfficialBatchScan {
 
 OfficialBatchScan g_batchScan;
 
-// Freeze only the active PlayLayer simulation while GDsolver searches.
+// Freeze only the active PlayLayer simulation while AutoGD searches.
 // Keep the original update path running so postUpdate can poll the worker.
 bool g_searchFreezeRequested = false;
 bool g_searchFreezeActive = false;
 bool g_searchFreezeOriginalGameStarted = false;
-// Keep AutoGD's search screen pending from scene creation until GDsolver starts.
+// Keep AutoGD's search screen pending from scene creation until AutoGD starts.
 bool g_nativeOverlayPending = false;
 PlayLayer* g_searchFreezeLayer = nullptr;
 
@@ -378,9 +378,9 @@ bool showStatsEnabled() {
     return Mod::get()->getSettingValue<bool>("show-stats");
 }
 
-// Arm GDsolver's original session before PlayLayer::init runs. This calls the
-// native repair/search loop directly without adding GDsolver's menu or HUD.
-void armNativeGDsolverSolve(GJGameLevel* level) {
+// Arm AutoGD's original session before PlayLayer::init runs. This calls the
+// native repair/search loop directly without adding AutoGD's menu or HUD.
+void armNativeSolverSolve(GJGameLevel* level) {
     g_nativeOverlayPending = false;
     g_usePlatformerRoute = false;
     g_isPlatformerLevel = false;
@@ -406,7 +406,7 @@ void armNativeGDsolverSolve(GJGameLevel* level) {
 
     if (!autoPlayEnabled() || g_batchScan.active) return;
 
-    // Keep the original GDsolver search and repair path for classic levels.
+    // Keep the original AutoGD search and repair path for classic levels.
     g_nativeOverlayPending = true;
     p1::g_uiMode = p1::UI_MODE_SOLVE;
     p1::g_uiCoins = false;
@@ -415,10 +415,10 @@ void armNativeGDsolverSolve(GJGameLevel* level) {
     p1::g_uiSecSolve = true;
     p1::g_uiSearch = p1::UI_SEARCH_DP;
     p1::g_uiArmedLevel = level;
-    log::info("AutoGD: armed original GDsolver repair session for level {} with {} DP threads", level->m_levelID.value(), p1::dpsolve::kThreads);
+    log::info("AutoGD: armed original AutoGD repair session for level {} with {} DP threads", level->m_levelID.value(), p1::dpsolve::kThreads);
 }
 
-bool nativeGDsolverSessionActive() {
+bool nativeSolverSessionActive() {
     return p1::g_started && p1::g_cfg.dpSolve && !p1::g_sessionOver;
 }
 
@@ -641,7 +641,7 @@ bool isEnterEffectTriggerId(int id) {
 }
 
 // These triggers alter only appearance, never collision geometry or player
-// physics. This list matches GDsolver's visualOnly/actLookOnlyId tables.
+// physics. This list matches AutoGD's visualOnly/actLookOnlyId tables.
 bool isVisualOnlyTriggerId(int id) {
     switch (id) {
         case 29:   // Legacy BG color
@@ -684,7 +684,7 @@ int readLevelHeaderInt(const std::string& raw, const std::string& wanted, int fa
 bool buildStaticCubeLevelCsv(
     CCArray* objects,
     std::string& csv,
-    GDsolverFiles& files,
+    SolverFiles& files,
     std::string& reason
 ) {
     auto* layer = PlayLayer::get();
@@ -693,27 +693,27 @@ bool buildStaticCubeLevelCsv(
         return false;
     }
 
-    // The pinned GDsolver core does not model mirror portal object types 14/15.
+    // The pinned AutoGD core does not model mirror portal object types 14/15.
     // Keep this explicit rather than letting an unknown portal disappear from
     // the physics model and produce an unsafe route.
     for (auto* object : CCArrayExt<GameObject*>(objects)) {
         if (object && (static_cast<int>(object->m_objectType) == 14 ||
                        static_cast<int>(object->m_objectType) == 15)) {
             reason = fmt::format(
-                "Pinned GDsolver core does not model mirror portal ID {} (object type {})",
+                "Pinned AutoGD core does not model mirror portal ID {} (object type {})",
                 object->m_objectID, static_cast<int>(object->m_objectType)
             );
             return false;
         }
     }
 
-    if (!exportGDsolverLevel(layer, csv, files, reason))
+    if (!exportLevelData(layer, csv, files, reason))
         return false;
 
     const auto stats = dpcore::statsFromCsv(csv);
     if (!stats.ok || !stats.unsupported.empty()) {
         reason = stats.unsupported.empty()
-            ? "GDsolver could not parse the exported level data"
+            ? "AutoGD could not parse the exported level data"
             : stats.unsupported;
         return false;
     }
@@ -723,7 +723,7 @@ bool buildStaticCubeLevelCsv(
         3000LL,
         static_cast<long long>(std::ceil(std::max(0.0, stats.maxX))) + 2000LL
     );
-    // The pinned GDsolver cap ladder can execute up to 8 whole search attempts,
+    // The pinned AutoGD cap ladder can execute up to 8 whole search attempts,
     // each resetting its progress bar. On long levels use one full-cap search
     // instead, while keeping the fast 125->2000 ladder for short levels.
     constexpr double kCapLadderMaxLevelX = 20000.0;
@@ -753,7 +753,7 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
                 autogd::g_searchFreezeRequested &&
                 autogd::autoPlayEnabled() &&
                 !autogd::g_replayActive &&
-                (solverStatus != autogd::GDsolverRoute::Status::Failed ||
+                (solverStatus != autogd::ClassicRoute::Status::Failed ||
                  autogd::g_batchScan.active);
 
             if (keepGameplayFrozen) {
@@ -761,7 +761,7 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
                     autogd::g_searchFreezeOriginalGameStarted = activeLayer->m_started;
                     autogd::g_searchFreezeLayer = activeLayer;
                     autogd::g_searchFreezeActive = true;
-                    log::info("AutoGD: freezing level simulation during GDsolver search");
+                    log::info("AutoGD: freezing level simulation during AutoGD search");
                 }
                 activeLayer->m_started = false;
             } else {
@@ -823,7 +823,7 @@ class $modify(AutoGDPlanInputLayer, GJBaseGameLayer) {
 class $modify(AutoGDPlayLayer, PlayLayer) {
     // Arm the native session before the game's factory builds and initializes the layer.
     static CCScene* scene(GJGameLevel* level, bool useReplay) {
-        autogd::armNativeGDsolverSolve(level);
+        autogd::armNativeSolverSolve(level);
         return PlayLayer::scene(level, useReplay);
     }
 
@@ -953,14 +953,14 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             return;
         }
 
-        // Normal Auto Play runs through GDsolver's complete repair loop:
+        // Normal Auto Play runs through AutoGD's complete repair loop:
         // search -> replay verification -> fixups/re-anchoring -> another search.
         // Keep the legacy one-shot adapter only for AutoGD's diagnostic batch scan.
         if (!autogd::g_batchScan.active && !autogd::g_usePlatformerRoute) {
-            if (autogd::nativeGDsolverSessionActive()) {
+            if (autogd::nativeSolverSessionActive()) {
                 autogd::g_nativeOverlayPending = false;
                 // Native search HUD is driven by GJBaseGameLayer::update in the
-                // same frame loop as GDsolver, not by this postUpdate hook.
+                // same frame loop as AutoGD, not by this postUpdate hook.
                 this->hideLoadingScreen();
                 return;
             }
@@ -978,7 +978,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         // If a scene transition cancelled the shared worker after this
         // PlayLayer marked its search as started, recover instead of displaying
         // IDLE forever. A bounded retry avoids an endless restart loop.
-        if (status == autogd::GDsolverRoute::Status::Idle &&
+        if (status == autogd::ClassicRoute::Status::Idle &&
             fields->searchStarted && !fields->replayStarted &&
             fields->idleRecoveryCount < 2) {
             ++fields->idleRecoveryCount;
@@ -992,7 +992,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             );
         }
 
-        if (status == autogd::GDsolverRoute::Status::Idle && !fields->searchStarted) {
+        if (status == autogd::ClassicRoute::Status::Idle && !fields->searchStarted) {
             this->showLoadingScreen();
 
             bool searchStarted = false;
@@ -1029,8 +1029,8 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                 }
 
                 std::string csv;
-                autogd::GDsolverFiles solverFiles;
-                solverFiles.dataDir = (Mod::get()->getPersistentDir() / "gdsolver-data").string();
+                autogd::SolverFiles solverFiles;
+                solverFiles.dataDir = (Mod::get()->getPersistentDir() / "autogd-data").string();
                 std::string reason;
                 if (!autogd::buildStaticCubeLevelCsv(m_objects, csv, solverFiles, reason)) {
                     fields->failureReason = reason;
@@ -1056,7 +1056,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
 
                 this->showLoadingScreen();
 
-                log::info("AutoGD: {} starting GDsolver; objects={}",
+                log::info("AutoGD: {} starting AutoGD; objects={}",
                           autogd::g_batchScan.active
                               ? autogd::currentBatchLevelLabel()
                               : "single-level run",
@@ -1085,13 +1085,13 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
                           ? "platformer 2D"
                           : (autogd::g_batchScan.active
                               ? autogd::currentBatchLevelLabel()
-                              : "single-level GDsolver"));
+                              : "single-level AutoGD"));
             this->updateStatusText();
             return;
         }
 
-        if (status == autogd::GDsolverRoute::Status::Searching) {
-            // GDsolver publishes its current tick every search layer. Cancel a
+        if (status == autogd::ClassicRoute::Status::Searching) {
+            // AutoGD publishes its current tick every search layer. Cancel a
             // worker only after it has truly stopped advancing.
             if (autogd::checkActiveRouteWatchdog(
                     std::chrono::seconds(180), std::chrono::seconds(300))) {
@@ -1103,7 +1103,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             return;
         }
 
-        if (status == autogd::GDsolverRoute::Status::Failed) {
+        if (status == autogd::ClassicRoute::Status::Failed) {
             if (!autogd::g_batchScan.active)
                 autogd::releaseSearchFreeze(this);
             fields->failureReason = autogd::activeRouteError();
@@ -1124,7 +1124,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
             return;
         }
 
-        if (status != autogd::GDsolverRoute::Status::Ready) return;
+        if (status != autogd::ClassicRoute::Status::Ready) return;
 
         if (!fields->replayStarted) {
             // Restore the saved layer state, then reset. The original state
@@ -1209,7 +1209,7 @@ class $modify(AutoGDPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         const bool restartPlan =
             fields->replayStarted &&
-            autogd::activeRouteStatus() == autogd::GDsolverRoute::Status::Ready &&
+            autogd::activeRouteStatus() == autogd::ClassicRoute::Status::Ready &&
             autogd::autoPlayEnabled() &&
             !fields->planFailedInGame;
 
@@ -1319,7 +1319,7 @@ private:
 
         const auto status = autogd::activeRouteStatus();
         if (fields->searchStarted || fields->replayStarted ||
-            status != autogd::GDsolverRoute::Status::Idle) {
+            status != autogd::ClassicRoute::Status::Idle) {
             autogd::cancelActiveRouteAndReset();
         }
 
@@ -1656,11 +1656,11 @@ private:
             else if (p1::dpsolve::jobInFlight()) state = "LOADING";
             else state = "VERIFYING";
         }
-        else if (solverStatus == autogd::GDsolverRoute::Status::Searching)
+        else if (solverStatus == autogd::ClassicRoute::Status::Searching)
             state = "LOADING";
-        else if (solverStatus == autogd::GDsolverRoute::Status::Ready)
+        else if (solverStatus == autogd::ClassicRoute::Status::Ready)
             state = fields->replayStarted ? "PLAYING" : "READY";
-        else if (solverStatus == autogd::GDsolverRoute::Status::Idle &&
+        else if (solverStatus == autogd::ClassicRoute::Status::Idle &&
                  fields->searchStarted)
             state = "RECOVERING";
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// AutoGD's native adapter for the pinned, unmodified GDsolver reachability-DP core.
+// AutoGD's native adapter for the pinned, unmodified AutoGD reachability-DP core.
 // The solver runs on a worker thread; Geometry Dash is never blocked by the search.
 #include <dpcore.hpp>
 
@@ -36,14 +36,14 @@ struct DPInputEdge {
     bool down = false;
     bool player2 = false;
     // Geometry Dash platformer buttons: 1 = jump, 2 = left, 3 = right.
-    // Classic GDsolver routes leave this at the default jump button (1).
+    // Classic AutoGD routes leave this at the default jump button (1).
     int button = 1;
 };
 
 // The native core's Trigger Shadow reads a family of sidecar files from one
 // data directory. Keep them together so an in-process solve receives the same
-// inputs as the official GDsolver mod's menu-Solve path.
-struct GDsolverFiles {
+// inputs as the official AutoGD mod's menu-Solve path.
+struct SolverFiles {
     std::string dataDir;
     long long horizon = 0;
     bool useCapLadder = true;
@@ -65,15 +65,15 @@ struct GDsolverFiles {
     std::string rotGameplay;
 };
 
-class GDsolverRoute {
+class ClassicRoute {
 public:
     enum class Status : int { Idle = 0, Searching = 1, Ready = 2, Failed = 3 };
 
-    GDsolverRoute() = default;
-    GDsolverRoute(const GDsolverRoute&) = delete;
-    GDsolverRoute& operator=(const GDsolverRoute&) = delete;
+    ClassicRoute() = default;
+    ClassicRoute(const ClassicRoute&) = delete;
+    ClassicRoute& operator=(const ClassicRoute&) = delete;
 
-    ~GDsolverRoute() {
+    ~ClassicRoute() {
         if (m_worker.joinable()) {
             dpcore::cancel(true);
             m_worker.join();
@@ -82,7 +82,7 @@ public:
 
     bool start(
         std::string csv,
-        GDsolverFiles files,
+        SolverFiles files,
         std::string planPath,
         std::string startArg
     ) {
@@ -118,10 +118,10 @@ public:
                 const auto writeFile = [&](const char* name, const std::string& content) {
                     const auto path = filePath(name);
                     std::ofstream out(path, std::ios::out | std::ios::trunc | std::ios::binary);
-                    if (!out) throw std::runtime_error(std::string("Could not create GDsolver file: ") + name);
+                    if (!out) throw std::runtime_error(std::string("Could not create AutoGD file: ") + name);
                     out.write(content.data(), static_cast<std::streamsize>(content.size()));
                     out.close();
-                    if (!out) throw std::runtime_error(std::string("Could not write GDsolver file: ") + name);
+                    if (!out) throw std::runtime_error(std::string("Could not write AutoGD file: ") + name);
                     return path;
                 };
 
@@ -154,7 +154,7 @@ public:
                     "--rotgameplay", rotGameplayPath,
                     "--levelflags", levelFlagsPath,
                     "--start", startArg,
-                    // Original GDsolver's safe full-level bound.
+                    // Original AutoGD's safe full-level bound.
                     "--horizon", std::to_string(files.horizon),
 
                     // Same worker and frontier limits as the original mod.
@@ -229,7 +229,7 @@ public:
                             endMask == line.c_str() + comma + 1)
                             continue;
 
-                        // GDsolver's input mask is bit 0 = player 1, bit 1 = player 2.
+                        // AutoGD's input mask is bit 0 = player 1, bit 1 = player 2.
                         // Preserve both rising and falling edges; dropping bit 1 makes
                         // two-player routes (notably Hexagon Force) impossible to replay.
                         const int currentMask = static_cast<int>(mask) & 3;
@@ -249,7 +249,7 @@ public:
                     }
                     m_error = "DP returned a solved result but did not write a readable input plan";
                 } else if (outcome.verdict == dpcore::OutcomeCancelled) {
-                    m_error = "GDsolver search was cancelled before it produced a route";
+                    m_error = "AutoGD search was cancelled before it produced a route";
                 } else if (!outcome.unsupported.empty()) {
                     m_error = "Unsupported level: " + outcome.unsupported;
                 } else {
@@ -269,7 +269,7 @@ public:
                     ? m_watchdogReason : e.what();
             } catch (...) {
                 m_error = m_watchdogTriggered.load(std::memory_order_acquire)
-                    ? m_watchdogReason : "Unknown GDsolver error";
+                    ? m_watchdogReason : "Unknown AutoGD error";
             }
             m_status.store(Status::Failed, std::memory_order_release);
         });
@@ -338,10 +338,10 @@ public:
 
         std::string reason;
         if (!m_progressSeen && now - m_startedAt >= startupTimeout) {
-            reason = "GDsolver did not enter its search phase within " +
+            reason = "AutoGD did not enter its search phase within " +
                 std::to_string(startupTimeout.count()) + " seconds";
         } else if (m_progressSeen && now - m_lastProgressAt >= noProgressTimeout) {
-            reason = "GDsolver made no tick progress for " +
+            reason = "AutoGD made no tick progress for " +
                 std::to_string(noProgressTimeout.count()) + " seconds (tick " +
                 std::to_string(p.tick) + ", active states " +
                 std::to_string(p.alive) + ")";

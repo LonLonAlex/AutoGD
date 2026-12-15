@@ -138,7 +138,7 @@ inline void addProgressBar(
     root->addChild(fill, 4);
 }
 
-// Called from GDSolver's GJBaseGameLayer::update hook. This is the actual
+// Called from AutoGD's GJBaseGameLayer::update hook. This is the actual
 // loading screen used by classic levels; keep it on the scene parent so it
 // remains visible while the game layer is hidden during the native solver.
 inline void update(cocos2d::CCNode* gameLayer) {

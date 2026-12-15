@@ -1,11 +1,11 @@
 #pragma once
 
 // Experimental 2D platformer route search for AutoGD.
-// This is deliberately separate from GDsolver's classic one-button DP.
+// This is deliberately separate from AutoGD's classic one-button DP.
 // It searches X/Y movement with jump + left/right controls and verifies the
 // resulting input sequence in the real Geometry Dash game during playback.
 
-#include "GDsolverRoute.hpp"
+#include "ClassicRoute.hpp"
 #include <fmt/format.h>
 
 #include <algorithm>
@@ -77,7 +77,7 @@ struct PlatformerSearchProgress {
 
 class PlatformerRoute {
 public:
-    using Status = GDsolverRoute::Status;
+    using Status = ClassicRoute::Status;
 
     PlatformerRoute() = default;
     PlatformerRoute(const PlatformerRoute&) = delete;

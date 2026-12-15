@@ -8,7 +8,7 @@
   "name": "AutoGD",
   "version": "1.0.1",
   "developer": "LonLonAlex",
-  "description": "AutoGD uses GDsolver for classic levels. Platformer support is in development.",
+  "description": "AutoGD uses its integrated solver for classic levels. Platformer support is in development.",
   "tags": [
     "gameplay",
     "utility",
@@ -16,7 +16,7 @@
   ],
   "resources": {
     "files": [
-      "resources/GDsolver-LICENSE.txt"
+      "resources/THIRD_PARTY_LICENSES.txt"
     ]
   },
   "settings": {
