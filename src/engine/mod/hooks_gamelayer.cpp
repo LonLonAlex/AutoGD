@@ -1501,7 +1501,7 @@ class $modify(GJBaseGameLayer) {
         {
             const bool searching = secsolve::inFlight();
             const auto ot0 = std::chrono::steady_clock::now();
-            autogd_search_overlay::update(this)
+            autogd_search_overlay::update(this);
             if (searching)
                 secsolve::g_overlayMs += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - ot0).count();
