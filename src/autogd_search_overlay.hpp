@@ -12,6 +12,64 @@
 
 namespace autogd_search_overlay {
 
+#if defined(__ANDROID__)
+// Read-only snapshots of the native solver state. This deliberately does not
+// change search control or any on-screen UI.
+inline void logAndroidSolverState() {
+    const bool sessionActive =
+        p1::g_started && p1::g_cfg.dpSolve && !p1::g_sessionOver;
+
+    static bool wasActive = false;
+    static auto lastLog = std::chrono::steady_clock::time_point{};
+
+    const auto now = std::chrono::steady_clock::now();
+    const bool stateChanged = sessionActive != wasActive;
+    if (!stateChanged && (!sessionActive ||
+        (lastLog.time_since_epoch().count() != 0 &&
+         now - lastLog < std::chrono::seconds(2)))) {
+        return;
+    }
+
+    lastLog = now;
+    wasActive = sessionActive;
+
+    const auto progress = dpbridge::progress();
+    std::string phaseName;
+    double phaseSeconds = 0.0;
+    const bool phaseActive = p1::phase::current(phaseName, phaseSeconds);
+    if (!phaseActive) phaseName = "(none)";
+
+    geode::log::info(
+        "AutoGD Android solver: active={} started={} sessionOver={} paused={} "
+        "dpRunning={} dpFinished={} dpJobInFlight={} deep={} recordAttempt={} "
+        "recordKind={} sectionActive={} sectionDepth={}/{} "
+        "progressRunning={} tick={} from={} horizon={} alive={} "
+        "phaseActive={} phase=\"{}\" phaseSeconds={:.2f}",
+        sessionActive,
+        p1::g_started,
+        p1::g_sessionOver,
+        p1::g_paused,
+        p1::dpsolve::g_running,
+        p1::dpsolve::g_finished,
+        p1::dpsolve::jobInFlight(),
+        p1::dpsolve::g_deepActive,
+        p1::dpsolve::g_recordAttempt,
+        static_cast<int>(p1::dpsolve::g_recordKind),
+        p1::secsolve::g_active,
+        p1::secsolve::g_depth,
+        p1::secsolve::g_horizon,
+        progress.running,
+        progress.tick,
+        progress.from,
+        progress.horizon,
+        progress.alive,
+        phaseActive,
+        phaseName,
+        phaseSeconds
+    );
+}
+#endif
+
 inline geode::Label* label(cocos2d::CCNode* root, const char* id) {
     if (!root) return nullptr;
     return static_cast<geode::Label*>(root->getChildByID(id));
@@ -84,6 +142,9 @@ inline void addProgressBar(
 // loading screen used by classic levels; keep it on the scene parent so it
 // remains visible while the game layer is hidden during the native solver.
 inline void update(cocos2d::CCNode* gameLayer) {
+#if defined(__ANDROID__)
+    logAndroidSolverState();
+#endif
     using namespace cocos2d;
 
     auto* parent = gameLayer ? gameLayer->getParent() : nullptr;
