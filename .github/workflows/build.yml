@@ -25,7 +25,6 @@ jobs:
     steps:
       - name: Checkout AutoGD source
         uses: actions/checkout@v4
-        with:
 
       - name: Build with the official Geode build action
         id: build
@@ -33,10 +32,8 @@ jobs:
         with:
           sdk: given
           target: ${{ matrix.target }}
-          # Keep the bindings revision used by the existing Windows 2.2091 build.
           bindings-ref: 1e9c18cfbcb9e8bcaca9d1284470f4877ed2ece3
           build-config: Release
-          # Windows runner sccache is disabled due to the known invalid archive issue.
           ccache-variant: ${{ matrix.ccache }}
           use-cpm-cache: true
           use-lto: true
