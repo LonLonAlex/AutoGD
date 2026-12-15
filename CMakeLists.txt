@@ -54,73 +54,6 @@ endif()
 # The same hook still performs the physics, checkpoints, and search control.
 set(GDSOLVER_AUTOGD_PATCH_DIR "${CMAKE_CURRENT_BINARY_DIR}/gdsolver-search-only")
 file(MAKE_DIRECTORY "${GDSOLVER_AUTOGD_PATCH_DIR}/mod")
-file(MAKE_DIRECTORY "${GDSOLVER_AUTOGD_PATCH_DIR}/solver")
-
-# Android can expose Geometry Dash's synthetic anti-cheat spike in m_objects
-# without the m_anticheatSpike pointer matching it. GD creates this non-colliding
-# sentinel last, with object ID 8 at the spawn point (0,105). Do not feed it to
-# the DP geometry or count it as a level hazard.
-file(READ "${GDSOLVER_SOURCE_DIR}/src/solver/solver.hpp" GDSOLVER_SOLVER_SOURCE)
-string(REPLACE
-    [=[    PlayLayer* const pl = typeinfo_cast<PlayLayer*>(l);
-    GameObject* const anticheat = pl ? pl->m_anticheatSpike : nullptr;
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
-        if (!obj || obj == anticheat) continue;]=]
-    [=[    PlayLayer* const pl = typeinfo_cast<PlayLayer*>(l);
-    GameObject* const anticheat = pl ? pl->m_anticheatSpike : nullptr;
-#if defined(__ANDROID__)
-    GameObject* const lastObject = l->m_objects->count() > 0
-        ? static_cast<GameObject*>(l->m_objects->objectAtIndex(l->m_objects->count() - 1))
-        : nullptr;
-#endif
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
-#if defined(__ANDROID__)
-        const bool antiCheatFallback = obj && obj == lastObject
-            && obj->m_objectID == 8
-            && std::fabs(obj->getPositionX()) <= 0.01f
-            && std::fabs(obj->getPositionY() - 105.0f) <= 0.01f;
-        if (!obj || obj == anticheat || antiCheatFallback) continue;
-#else
-        if (!obj || obj == anticheat) continue;
-#endif]=]
-    GDSOLVER_SOLVER_EXPORT_PATCHED
-    "${GDSOLVER_SOLVER_SOURCE}"
-)
-if (GDSOLVER_SOLVER_EXPORT_PATCHED STREQUAL GDSOLVER_SOLVER_SOURCE)
-    message(FATAL_ERROR "Could not install Android anti-cheat spike geometry filter")
-endif()
-
-string(REPLACE
-    [=[    if (!l || !l->m_objects) return;
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
-        if (!obj) continue;
-        // Coin extraction (142=secret, 1329=user)]=]
-    [=[    if (!l || !l->m_objects) return;
-#if defined(__ANDROID__)
-    GameObject* const lastObject = l->m_objects->count() > 0
-        ? static_cast<GameObject*>(l->m_objects->objectAtIndex(l->m_objects->count() - 1))
-        : nullptr;
-#endif
-    for (auto* obj : CCArrayExt<GameObject*>(l->m_objects)) {
-        if (!obj) continue;
-#if defined(__ANDROID__)
-        const bool antiCheatFallback = obj == lastObject
-            && obj->m_objectID == 8
-            && std::fabs(obj->getPositionX()) <= 0.01f
-            && std::fabs(obj->getPositionY() - 105.0f) <= 0.01f;
-        if (antiCheatFallback) continue;
-#endif
-        // Coin extraction (142=secret, 1329=user)]=]
-    GDSOLVER_SOLVER_POIS_PATCHED
-    "${GDSOLVER_SOLVER_EXPORT_PATCHED}"
-)
-if (GDSOLVER_SOLVER_POIS_PATCHED STREQUAL GDSOLVER_SOLVER_EXPORT_PATCHED)
-    message(FATAL_ERROR "Could not install Android anti-cheat spike diagnostic filter")
-endif()
-file(WRITE
-    "${GDSOLVER_AUTOGD_PATCH_DIR}/solver/solver.hpp"
-    "${GDSOLVER_SOLVER_POIS_PATCHED}"
-)
 
 file(READ "${GDSOLVER_MOD_DIR}/hooks_gamelayer.cpp" GDSOLVER_GAMELAYER_SOURCE)
 # The AutoGD HUD is called from the same game-update frame boundary as the
@@ -179,9 +112,8 @@ file(READ "${GDSOLVER_MOD_DIR}/repair.hpp" GDSOLVER_REPAIR_SOURCE)
 set(GDSOLVER_THREADS_REPLACEMENT [=[
 inline const std::string kThreads = [] {
 #if defined(__ANDROID__)
-    // Keep CPU capacity available for Geometry Dash and Android's render loop.
-    // The Windows adaptive thread policy below remains unchanged.
-    return std::string("2");
+    // Match the original GDsolver Android configuration.
+    return std::string("8");
 #else
     const unsigned int hardwareThreads = std::thread::hardware_concurrency();
     if (hardwareThreads <= 10) return std::string("8");
