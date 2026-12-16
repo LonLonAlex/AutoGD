@@ -41,6 +41,11 @@
 using namespace geode::prelude;
 
 $on_mod(Loaded) {
+    // Resolve the mod's writable save directory on every platform before any
+    // session or diagnostic file is opened. The Windows-only controller hook
+    // also calls this, but Android has no controller hook at that location.
+    p1::resolveDataDir();
+
     auto* mod = Mod::get();
     if (!mod->getSavedValue<bool>("ai-setting-migrated", false)) {
         const bool previousAI = mod->getSavedValue<bool>("auto-play", true);
